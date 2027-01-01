@@ -43,7 +43,7 @@ fn main() {
     };
 
     application()
-        .with_assets(assets::Assets)
+        .with_assets(assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_theme(cx);

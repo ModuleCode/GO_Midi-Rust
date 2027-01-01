@@ -14,7 +14,7 @@ use gpui_kit::component::slider::Slider;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    Disableable as _, FocusableExt as _, IconName, Selectable as _, Sizable as _, Size,
+    Disableable as _, FocusableExt as _, Icon, IconName, Selectable as _, Sizable as _, Size,
     StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -528,7 +528,7 @@ impl AppView {
                     .child(
                         Button::new("playlist-delete")
                             .with_size(Size::Medium).shadow_xs()
-                            .icon(IconName::Delete)
+                            .icon(gpui_kit::assets::IconName::Trash)
                             .label("删除")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let index = this.config.current_playlist;
@@ -835,7 +835,7 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.play_track_row(index, cx))),
             )
             .child(
-                round_button(("track-remove", index), IconName::Delete, 28.)
+                round_button(("track-remove", index), gpui_kit::assets::IconName::Trash, 28.)
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_track(index, cx))),
             )
             .into_any_element()
@@ -2166,6 +2166,6 @@ fn split_playlist_number(title: &str) -> (Option<&str>, &str) {
     (None, trimmed)
 }
 
-fn round_button(id: impl Into<ElementId>, icon_name: IconName, _size: f32) -> Button {
+fn round_button(id: impl Into<ElementId>, icon_name: impl Into<Icon>, _size: f32) -> Button {
     Button::new(id).with_size(Size::Medium).shadow_xs().icon(icon_name)
 }

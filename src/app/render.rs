@@ -407,22 +407,14 @@ impl AppView {
                     ),
             )
             .child(if downloaded {
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_1()
-                    .h(px(32.))
-                    .px_2()
-                    .rounded(px(CONTROL_RADIUS))
+                Button::new(("online-downloaded", index))
+                    .with_size(Size::Medium)
+                    .icon(IconName::Check)
+                    .label("已下载")
+                    .disabled(true)
                     .bg(col(MINT_DARK))
-                    .child(icon(IconName::Check, 13., col(MINT)))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(MINT))
-                            .child("已下载"),
-                    )
+                    .border_color(col(MINT_DARK))
+                    .text_color(col(MINT))
                     .into_any_element()
             } else {
                 Button::new(("online-download", index))

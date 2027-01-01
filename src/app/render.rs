@@ -9,6 +9,7 @@ use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
+use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
@@ -56,8 +57,7 @@ impl AppView {
                     .child(self.render_playlist_panel(window, cx).flex_1().min_h_0())
                     .child(self.render_transport_row(cx))
                     .child(self.render_progress_row(cx))
-                    .child(self.render_bottom_row(window, cx))
-                    .child(self.render_speed_pitch_row(cx))
+                    .child(self.render_control_groups(cx))
                     .child(self.render_channels_collapsible(cx)),
             );
         }
@@ -1153,112 +1153,6 @@ impl AppView {
             )
     }
 
-    fn render_speed_pitch_row(&self, cx: &mut Context<Self>) -> Div {
-        let now_ms = NtpClock::global().now_unix_ms();
-        let (ntp_dot, ntp_text, ntp_bg, ntp_fg) = if self.ntp.synced {
-            (
-                col(GREEN),
-                format!("NTP {}", format_local_time(now_ms, "%H:%M:%S")),
-                col(GREEN_DARK).opacity(0.65),
-                col(GREEN),
-            )
-        } else if self.ntp.syncing {
-            (
-                col(AMBER),
-                "NTP 同步中…".into(),
-                col(AMBER_DARK).opacity(0.7),
-                col(AMBER),
-            )
-        } else {
-            (
-                col(FAINT),
-                "NTP 未同步".into(),
-                col(SURFACE_2),
-                col(MUTED),
-            )
-        };
-        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
-        let toggle_schedule = if scheduled {
-            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
-        } else {
-            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
-        };
-        let current_file = self
-            .loaded_path
-            .as_deref()
-            .map(file_stem)
-            .unwrap_or_else(|| "未选择文件".into());
-        div()
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .h(px(34.))
-            .flex_shrink_0()
-            .child(
-                Button::new("ntp-chip")
-                    .with_size(Size::Medium).shadow_xs()
-                    .ghost().shadow_xs()
-                    .icon(IconName::RefreshCw)
-                    .label(ntp_text)
-                    .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
-            )
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(20.))
-                    .mx_1()
-                    .bg(col(BORDER)),
-            )
-            .child(small_caps("定时", col(MUTED)))
-            .child(
-                div().w(px(108.)).child(
-                    Input::new(&self.schedule_input)
-                        .with_size(Size::Medium).shadow_xs()
-                        .prefix(icon(IconName::Calendar, 13., col(MUTED))),
-                ),
-            )
-            .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
-                if this.snapshot.status == EngineStatus::Scheduled {
-                    this.cancel_schedule(cx)
-                } else {
-                    this.schedule_from_input(cx)
-                }
-            })))
-            .child(div().flex_1())
-            .child(Self::render_toolbar_separator())
-            .child(
-                Button::new("channels-toggle")
-                    .with_size(Size::Medium)
-                    .shadow_xs()
-                    .icon(if self.channels_expanded {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .label(if self.channels_expanded { "收起通道" } else { "展开通道" })
-                    .tooltip(if self.channels_expanded {
-                        "收起通道设置"
-                    } else {
-                        "展开通道设置"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.channels_expanded = !this.channels_expanded;
-                        cx.notify();
-                    })),
-            )
-            .child(icon(IconName::FileText, 14., col(MUTED)))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .text_size(px(11.5))
-                    .text_color(if self.midi.is_some() { col(TEXT_SOFT) } else { col(MUTED) })
-                    .child(truncate(&current_file, 42)),
-            )
-    }
-
     // ───────────────────────── 可动态添加的通道（默认 1 个，最多 8 个） ─────────────────────────
 
     fn render_channels_collapsible(&self, cx: &mut Context<Self>) -> Collapsible {
@@ -1406,72 +1300,244 @@ impl AppView {
             )
     }
 
-    fn render_bottom_row(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_control_groups(&self, cx: &mut Context<Self>) -> Div {
+        let now_ms = NtpClock::global().now_unix_ms();
+        let ntp_text = if self.ntp.synced {
+            format!("NTP {}", format_local_time(now_ms, "%H:%M:%S"))
+        } else if self.ntp.syncing {
+            "NTP 同步中…".into()
+        } else {
+            "NTP 未同步".into()
+        };
+        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
+        let toggle_schedule = if scheduled {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
+        } else {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
+        };
+        let current_file = self
+            .loaded_path
+            .as_deref()
+            .map(file_stem)
+            .unwrap_or_else(|| "未选择文件".into());
+        let group_title = |title: &'static str| {
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(col(MUTED))
+                .child(title)
+        };
+
+        let keymap_group = GroupBox::new()
+            .id("keymap-group")
+            .title(group_title("键位"))
+            .border_1()
+            .border_color(col(BORDER_SOFT))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(col(SURFACE))
+            .shadow_xs()
+            .pt_1()
+            .px_2()
+            .pb_2()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("keymap-load")
+                                    .with_size(Size::Medium).shadow_xs()
+                                    .icon(IconName::FolderOpen)
+                                    .label("加载键位")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_picker(PickerKind::Keymap, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("keymap-save")
+                                    .with_size(Size::Medium).shadow_xs()
+                                    .icon(IconName::FileText)
+                                    .label("保存键位")
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_keymap(cx))),
+                            )
+                            .child(
+                                Button::new("keymap-reset")
+                                    .with_size(Size::Medium).shadow_xs()
+                                    .icon(IconName::RefreshCw)
+                                    .label("重置键位")
+                                    .on_click(cx.listener(|this, _, window, cx| this.reset_keymap_default(window, cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(MUTED))
+                            .child(truncate(&self.config.keymap_name, 22)),
+                    ),
+            );
+
+        let timing_group = GroupBox::new()
+            .id("timing-group")
+            .title(group_title("音域 · 延迟 · 定时"))
+            .border_1()
+            .border_color(col(BORDER_SOFT))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(col(SURFACE))
+            .shadow_xs()
+            .pt_1()
+            .px_2()
+            .pb_2()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(34.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(col(TEXT_SOFT))
+                                    .child("目标音域"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(150.))
+                                    .child(Slider::new(&self.pitch_range_slider).w_full()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .text_align(TextAlign::Right)
+                                    .text_size(px(11.5))
+                                    .font_family("Consolas")
+                                    .text_color(col(TEXT_SOFT))
+                                    .child(format!("{} ↔ {}", self.config.pitch_min, self.config.pitch_max)),
+                            )
+                            .child(Self::render_toolbar_separator())
+                            .child(self.render_latency_control()),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(32.))
+                            .child(
+                                Button::new("ntp-chip")
+                                    .with_size(Size::Medium).shadow_xs()
+                                    .ghost().shadow_xs()
+                                    .icon(IconName::RefreshCw)
+                                    .label(ntp_text)
+                                    .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(20.))
+                                    .mx_1()
+                                    .bg(col(BORDER)),
+                            )
+                            .child(small_caps("定时", col(MUTED)))
+                            .child(
+                                div().w(px(108.)).child(
+                                    Input::new(&self.schedule_input)
+                                        .with_size(Size::Medium).shadow_xs()
+                                        .prefix(icon(IconName::Calendar, 13., col(MUTED))),
+                                ),
+                            )
+                            .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
+                                if this.snapshot.status == EngineStatus::Scheduled {
+                                    this.cancel_schedule(cx)
+                                } else {
+                                    this.schedule_from_input(cx)
+                                }
+                            }))),
+                    ),
+            );
+
+        let info_group = GroupBox::new()
+            .id("info-group")
+            .title(group_title("通道与信息"))
+            .border_1()
+            .border_color(col(BORDER_SOFT))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(col(SURFACE))
+            .shadow_xs()
+            .pt_1()
+            .px_2()
+            .pb_2()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        Button::new("channels-toggle")
+                            .with_size(Size::Medium)
+                            .shadow_xs()
+                            .icon(if self.channels_expanded {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .label(if self.channels_expanded { "收起通道" } else { "展开通道" })
+                            .tooltip(if self.channels_expanded {
+                                "收起通道设置"
+                            } else {
+                                "展开通道设置"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.channels_expanded = !this.channels_expanded;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .w_full()
+                            .child(icon(IconName::FileText, 14., col(MUTED)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(if self.midi.is_some() { col(TEXT_SOFT) } else { col(MUTED) })
+                                    .child(truncate(&current_file, 42)),
+                            ),
+                    ),
+            );
+
         div()
             .h_flex()
-            .items_center()
+            .items_stretch()
             .gap_2()
-            .h(px(32.))
+            .w_full()
             .flex_shrink_0()
-            .child(
-                Button::new("keymap-load")
-                    .with_size(Size::Medium).shadow_xs()
-                    .icon(IconName::FolderOpen)
-                    .label("加载键位")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_picker(PickerKind::Keymap, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("keymap-save")
-                    .with_size(Size::Medium).shadow_xs()
-                    .icon(IconName::FileText)
-                    .label("保存键位")
-                    .on_click(cx.listener(|this, _, _, cx| this.export_keymap(cx))),
-            )
-            .child(
-                Button::new("keymap-reset")
-                    .with_size(Size::Medium).shadow_xs()
-                    .icon(IconName::RefreshCw)
-                    .label("重置键位")
-                    .on_click(cx.listener(|this, _, window, cx| this.reset_keymap_default(window, cx))),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(col(MUTED))
-                    .child(truncate(&self.config.keymap_name, 22)),
-            )
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(34.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(TEXT_SOFT))
-                            .child("目标音域"),
-                    )
-                    .child(
-                        div()
-                            .w(px(168.))
-                            .child(Slider::new(&self.pitch_range_slider).w_full()),
-                    )
-                    .child(
-                        div()
-                            .w(px(56.))
-                            .text_align(TextAlign::Right)
-                            .text_size(px(11.5))
-                            .font_family("Consolas")
-                            .text_color(col(TEXT_SOFT))
-                            .child(format!("{} ↔ {}", self.config.pitch_min, self.config.pitch_max)),
-                    ),
-            )
-            .child(Self::render_toolbar_separator())
-            .child(self.render_latency_control())
+            .child(div().w(px(292.)).flex_shrink_0().child(keymap_group))
+            .child(div().flex_1().min_w(px(0.)).child(timing_group))
+            .child(div().w(px(200.)).flex_shrink_0().child(info_group))
     }
 
     fn render_status_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {

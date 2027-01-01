@@ -352,8 +352,7 @@ pub struct AppView {
     pub(crate) online_search_rx: Option<Receiver<SearchOutcome>>,
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
-    pub(crate) pitch_min_input: Entity<InputState>,
-    pub(crate) pitch_max_input: Entity<InputState>,
+    pub(crate) pitch_range_slider: Entity<SliderState>,
     pub(crate) speed_input: Entity<InputState>,
     pub(crate) speed_slider: Entity<SliderState>,
     pub(crate) progress_slider: Entity<SliderState>,
@@ -436,20 +435,6 @@ impl AppView {
                 .placeholder("HH:MM:SS")
                 .default_value(default_schedule_time())
         });
-        let pitch_min_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .min(0.0)
-                .max(config.pitch_max as f64)
-                .step(1.0)
-                .default_value(config.pitch_min.to_string())
-        });
-        let pitch_max_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .min(config.pitch_min as f64)
-                .max(127.0)
-                .step(1.0)
-                .default_value(config.pitch_max.to_string())
-        });
         let speed_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .min(0.1)
@@ -476,6 +461,13 @@ impl AppView {
                     .default_value(value.to_string())
             }));
         }
+        let pitch_range_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(127.0)
+                .step(1.0)
+                .default_value((config.pitch_min as f32, config.pitch_max as f32))
+        });
         let speed_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.1)
@@ -611,55 +603,25 @@ impl AppView {
             },
         ));
         subscriptions.push(cx.subscribe_in(
-            &pitch_min_input,
+            &pitch_range_slider,
             window,
-            |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    let raw = input.read(cx).value().to_string();
-                    if let Ok(parsed) = raw.trim().parse::<i32>() {
-                        let next = parsed.clamp(0, this.config.pitch_max as i32) as u8;
-                        if next != this.config.pitch_min {
-                            this.config.pitch_min = next;
-                            this.engine.set_options(this.config.options());
-                            this.save_config_quiet(cx);
-                            this.pitch_max_input.update(cx, |state, cx| {
-                                state.set_min(Some(next as f64), window, cx);
-                            });
-                            cx.notify();
-                        }
-                    }
+            |this, _, event: &SliderEvent, _, cx| {
+                let value = match event {
+                    SliderEvent::Change(value) | SliderEvent::Release(value) => *value,
+                };
+                let SliderValue::Range(start, end) = value else {
+                    return;
+                };
+                let min = start.round().clamp(0.0, 127.0) as u8;
+                let max = end.round().clamp(0.0, 127.0) as u8;
+                let (min, max) = if min <= max { (min, max) } else { (max, min) };
+                if min != this.config.pitch_min || max != this.config.pitch_max {
+                    this.config.pitch_min = min;
+                    this.config.pitch_max = max;
+                    this.engine.set_options(this.config.options());
+                    this.save_config_quiet(cx);
+                    cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
-                    let text = this.config.pitch_min.to_string();
-                    input.update(cx, |state, cx| state.set_value(text, window, cx));
-                }
-                _ => {}
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &pitch_max_input,
-            window,
-            |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    let raw = input.read(cx).value().to_string();
-                    if let Ok(parsed) = raw.trim().parse::<i32>() {
-                        let next = parsed.clamp(this.config.pitch_min as i32, 127) as u8;
-                        if next != this.config.pitch_max {
-                            this.config.pitch_max = next;
-                            this.engine.set_options(this.config.options());
-                            this.save_config_quiet(cx);
-                            this.pitch_min_input.update(cx, |state, cx| {
-                                state.set_max(Some(next as f64), window, cx);
-                            });
-                            cx.notify();
-                        }
-                    }
-                }
-                InputEvent::PressEnter { .. } => {
-                    let text = this.config.pitch_max.to_string();
-                    input.update(cx, |state, cx| state.set_value(text, window, cx));
-                }
-                _ => {}
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -951,9 +913,8 @@ impl AppView {
             online_search_rx: None,
             online_downloading_id: None,
             online_download_rx: None,
-            pitch_min_input,
-            pitch_max_input,
             speed_input,
+            pitch_range_slider,
             speed_slider,
             progress_slider,
             ab_slider,
@@ -2198,7 +2159,7 @@ impl AppView {
             self.config.pitch_min = 48;
             self.config.pitch_max = 83;
         }
-        self.sync_pitch_inputs(window, cx);
+        self.sync_pitch_slider(window, cx);
         self.engine.set_keymap(self.keymap.clone());
         self.engine.set_options(self.config.options());
         self.sync_binding_input(window, cx);
@@ -2207,19 +2168,11 @@ impl AppView {
         cx.notify();
     }
 
-    /// 键位预设会调整目标音域：把新的上下限写回两个 NumberInput，并同步允许的输入范围。
-    fn sync_pitch_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let min = self.config.pitch_min;
-        let max = self.config.pitch_max;
-        self.pitch_min_input.update(cx, |state, cx| {
-            state.set_min(Some(0.0), window, cx);
-            state.set_max(Some(max as f64), window, cx);
-            state.set_value(min.to_string(), window, cx);
-        });
-        self.pitch_max_input.update(cx, |state, cx| {
-            state.set_min(Some(min as f64), window, cx);
-            state.set_max(Some(127.0), window, cx);
-            state.set_value(max.to_string(), window, cx);
+    /// 键位预设会调整目标音域：把新的上下限写回范围 Slider。
+    fn sync_pitch_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = (self.config.pitch_min as f32, self.config.pitch_max as f32);
+        self.pitch_range_slider.update(cx, |state, cx| {
+            state.set_value(value, window, cx);
         });
     }
 

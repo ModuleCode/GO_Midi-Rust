@@ -1457,34 +1457,17 @@ impl AppView {
                     )
                     .child(
                         div()
-                            .w(px(100.))
-                            .child(
-                                NumberInput::new(&self.pitch_min_input)
-                                    .with_size(Size::Medium)
-                                    .appearance(false)
-                                    .w_full()
-                                    .bg(col(SURFACE_3))
-                                    .rounded(px(CONTROL_RADIUS)),
-                            ),
+                            .w(px(168.))
+                            .child(Slider::new(&self.pitch_range_slider).w_full()),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(16.))
-                            .text_color(col(FAINT))
-                            .child("↔"),
-                    )
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .child(
-                                NumberInput::new(&self.pitch_max_input)
-                                    .with_size(Size::Medium)
-                                    .appearance(false)
-                                    .w_full()
-                                    .bg(col(SURFACE_3))
-                                    .rounded(px(CONTROL_RADIUS)),
-                            ),
+                            .w(px(56.))
+                            .text_align(TextAlign::Right)
+                            .text_size(px(11.5))
+                            .font_family("Consolas")
+                            .text_color(col(TEXT_SOFT))
+                            .child(format!("{} ↔ {}", self.config.pitch_min, self.config.pitch_max)),
                     ),
             )
             .child(Self::render_toolbar_separator())

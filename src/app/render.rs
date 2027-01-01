@@ -7,6 +7,7 @@
 use super::*;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::slider::Slider;
@@ -48,7 +49,7 @@ impl AppView {
                     .child(self.render_transport_row(cx))
                     .child(self.render_progress_row(cx))
                     .child(self.render_speed_pitch_row(cx))
-                    .child(self.render_channel_bars(cx))
+                    .child(self.render_channels_collapsible(cx))
                     .child(self.render_bottom_row(window, cx)),
             )
             .child(self.render_status_bar(window, cx))
@@ -713,6 +714,26 @@ impl AppView {
                             ),
                     ),
             )
+            .child(
+                Button::new("channels-toggle")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .icon(if self.channels_expanded {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .label(if self.channels_expanded { "收起通道" } else { "展开通道" })
+                    .tooltip(if self.channels_expanded {
+                        "收起通道设置"
+                    } else {
+                        "展开通道设置"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.channels_expanded = !this.channels_expanded;
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1())
             .child(icon(IconName::FileText, 14., col(MUTED)))
             .child(
@@ -724,6 +745,13 @@ impl AppView {
     }
 
     // ───────────────────────── 可动态添加的通道（默认 1 个，最多 8 个） ─────────────────────────
+
+    fn render_channels_collapsible(&self, cx: &mut Context<Self>) -> Collapsible {
+        Collapsible::new()
+            .motion_id("channels-collapsible")
+            .open(self.channels_expanded)
+            .content(self.render_channel_bars(cx))
+    }
 
     fn render_channel_bars(&self, cx: &mut Context<Self>) -> Div {
         let rows = (0..CHANNEL_COUNT)

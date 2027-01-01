@@ -34,13 +34,13 @@ test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 cargo build --release
 ```
 
-结果：成功，首次 Release 构建耗时约 `4m 51s`；修复文件对话框闪退后的重新构建耗时 `1m 11s`；恢复原生标题栏后的重新构建耗时 `1m 07s`；改用 GPUI Kit 官方组件后的重新构建耗时 `1m 08s`；切换浅色中性主题后的重新构建耗时 `1m 08s`；紧凑布局后的重新构建耗时 `1m 11s`；按钮统一 Medium 后的重新构建耗时 `1m 08s`；修复选择器文字裁切后的重新构建耗时 `1m 09s`；改为默认 4 通道后的重新构建耗时 `2m 29s`；音轨改为 Combobox 后的重新构建耗时 `2m 19s`；按钮加 shadow_xs 后的重新构建耗时 `2m 13s`；通道改为默认 1 个 + 添加通道后的重新构建耗时 `2m 14s`；普通按钮改为 GPUI Kit Default 样式后的重新构建耗时 `2m 36s`；目标音域改为 NumberInput 后的重新构建耗时 `2m 12s`；倍速改为 NumberInput 后的重新构建耗时 `3m 01s`；AB 改回右键 + 箭头标记后的重新构建耗时 `2m 07s`；目标音域 NumberInput 收窄后的重新构建耗时 `2m 22s`；移除曲目行阴影后的重新构建耗时 `2m 16s`；通道摘要 + 配置弹层后的重新构建耗时 `2m 18s`；配置通道改为设置图标后的重新构建耗时 `2m 15s`；通道改为单行紧凑条后的重新构建耗时 `2m 34s`；通道标签中文 + 移调 NumberInput 后的重新构建耗时 `2m 23s`；双击曲目行播放后的重新构建耗时 `2m 24s`；修复弹层穿透后的重新构建耗时 `2m 25s`；换歌重置音轨后的重新构建耗时 `2m 44s`；双击强制从头播放后的重新构建耗时 `2m 26s`；目标音域设置组美化后的重新构建耗时 `3m 10s`；倍速/移调宽度与双向箭头微调后的重新构建耗时 `2m 38s`；倍速与目标音域统一设置卡片后的重新构建耗时 `2m 38s`；去除白色设置底板后的重新构建耗时 `2m 48s`；嵌入自定义应用图标后的重新构建耗时 `3m 18s`；播放列表改为图标 Combobox 后的重新构建耗时 `1m 21s`；播放列表 Combobox 加搜索栏后的重新构建耗时 `1m 18s`；通道目标窗口改为图标 Combobox 后的重新构建耗时 `1m 23s`。
+结果：成功，首次 Release 构建耗时约 `4m 51s`；修复文件对话框闪退后的重新构建耗时 `1m 11s`；恢复原生标题栏后的重新构建耗时 `1m 07s`；改用 GPUI Kit 官方组件后的重新构建耗时 `1m 08s`；切换浅色中性主题后的重新构建耗时 `1m 08s`；紧凑布局后的重新构建耗时 `1m 11s`；按钮统一 Medium 后的重新构建耗时 `1m 08s`；修复选择器文字裁切后的重新构建耗时 `1m 09s`；改为默认 4 通道后的重新构建耗时 `2m 29s`；音轨改为 Combobox 后的重新构建耗时 `2m 19s`；按钮加 shadow_xs 后的重新构建耗时 `2m 13s`；通道改为默认 1 个 + 添加通道后的重新构建耗时 `2m 14s`；普通按钮改为 GPUI Kit Default 样式后的重新构建耗时 `2m 36s`；目标音域改为 NumberInput 后的重新构建耗时 `2m 12s`；倍速改为 NumberInput 后的重新构建耗时 `3m 01s`；AB 改回右键 + 箭头标记后的重新构建耗时 `2m 07s`；目标音域 NumberInput 收窄后的重新构建耗时 `2m 22s`；移除曲目行阴影后的重新构建耗时 `2m 16s`；通道摘要 + 配置弹层后的重新构建耗时 `2m 18s`；配置通道改为设置图标后的重新构建耗时 `2m 15s`；通道改为单行紧凑条后的重新构建耗时 `2m 34s`；通道标签中文 + 移调 NumberInput 后的重新构建耗时 `2m 23s`；双击曲目行播放后的重新构建耗时 `2m 24s`；修复弹层穿透后的重新构建耗时 `2m 25s`；换歌重置音轨后的重新构建耗时 `2m 44s`；双击强制从头播放后的重新构建耗时 `2m 26s`；目标音域设置组美化后的重新构建耗时 `3m 10s`；倍速/移调宽度与双向箭头微调后的重新构建耗时 `2m 38s`；倍速与目标音域统一设置卡片后的重新构建耗时 `2m 38s`；去除白色设置底板后的重新构建耗时 `2m 48s`；嵌入自定义应用图标后的重新构建耗时 `3m 18s`；播放列表改为图标 Combobox 后的重新构建耗时 `1m 21s`；播放列表 Combobox 加搜索栏后的重新构建耗时 `1m 18s`；通道目标窗口改为图标 Combobox 后的重新构建耗时 `1m 23s`；通道区域 Collapsible 后的重新构建耗时 `1m 26s`。
 
 | 项目 | 值 |
 |---|---|
-| 构建时间 | 2027-01-01 20:13:52 |
-| 文件大小 | 16,856,576 字节 |
-| SHA-256 | `EF76A1AD1EAA76C9493D327C6CB9214EA3B0ED362BCB32C1E62891482DEAD8A6` |
+| 构建时间 | 2027-01-01 20:41:33 |
+| 文件大小 | 16,884,736 字节 |
+| SHA-256 | `A7AC325FB9BFBDAACE11B80B3674DE519E2555670DC778A2403F78DC7BB8C9F5` |
 | 交付路径 | `dist/GO_MIDI-Rust.exe` |
 
 ## 真实窗口冒烟验证
@@ -342,6 +342,14 @@ dist\GO_MIDI-Rust.exe "dist\samples\星河练习曲.mid"
 - 选择事件 `ComboboxEvent::Change` 解析 key：`none` 调用 `choose_window(index, None)` 恢复前台窗口；找到当前窗口枚举中的 `WindowInfo` 后调用既有 `choose_window(index, Some(&window))`，继续沿用 `apply_channels` 的引擎同步/配置保存以及原有的窗口自动重连。
 - `sync_window_combos` 在启动与 33ms 轮询中对比快照：窗口列表/进程信息/等待恢复状态变化时刷新 8 个 ComboBox 的选项；`resolved_window` 或 pending key 变化时同步选中项。启动、窗口每 3 秒重扫后均保持一致。
 - 调试版真实窗口验证：点击「通道1」的窗口 Combobox 原位展开，顶部显示「搜索窗口标题、进程或 PID…」搜索栏，下面每项有图标、窗口标题、进程与 PID，当前项「未选择」带对勾；输入 `Arke` 后只保留 `dist - Arke`（图标 + `arke-0.15.0.exe · PID 23440`）；点击该项后触发条显示图标与 `dist - Arke`，`config.ini` 写入 `WindowTitle=dist - Arke`、`WindowPID=23440`，状态栏提示「通道 1 已指向：dist - Arke」。
+- 37 项单元测试通过。
+
+## 通道区域改为可折叠 Collapsible
+
+- 新增状态 `channels_expanded: bool`，初始化为 `false`（默认折叠）。`render_root` 中用 GPUI Kit `gpui_kit::component::collapsible::Collapsible` 包裹通道区域：`Collapsible::new().motion_id("channels-collapsible").open(self.channels_expanded).content(self.render_channel_bars(cx))`。
+- 在倍速/目标音域行的目标音域组合之后、右侧文件名之前，新增 `channels-toggle` 按钮（GPUI Kit `Button`，`Size::Medium`、`shadow_xs`）：折叠时显示 `ChevronDown` + 「展开通道」，tooltip「展开通道设置」；展开后显示 `ChevronUp` + 「收起通道」，tooltip「收起通道设置」。点击只切换 `channels_expanded` 并 `cx.notify()`。
+- `Collapsible` 使用 `motion_id` 做展开/收起动画；折叠时隐藏全部 8 个通道条，展开后恢复 2 列 × 4 行；折叠后曲目列表区域因 `flex_1` 自动占用多出的高度。
+- 调试版真实窗口验证：启动默认显示折叠态（倍速/目标音域右侧为「展开通道」，下方无通道条，曲目列表占据大块空白）；第一次点击按钮后显示 8 个通道条，按钮变为「收起通道」；再次点击后通道条全部隐藏、按钮回到「展开通道」。
 - 37 项单元测试通过。
 
 ## 未进行的验证

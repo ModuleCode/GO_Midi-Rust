@@ -56,9 +56,9 @@ impl AppView {
                     .child(self.render_playlist_panel(window, cx).flex_1().min_h_0())
                     .child(self.render_transport_row(cx))
                     .child(self.render_progress_row(cx))
+                    .child(self.render_bottom_row(window, cx))
                     .child(self.render_speed_pitch_row(cx))
-                    .child(self.render_channels_collapsible(cx))
-                    .child(self.render_bottom_row(window, cx)),
+                    .child(self.render_channels_collapsible(cx)),
             );
         }
         root.child(self.render_status_bar(window, cx))

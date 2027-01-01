@@ -1,0 +1,2883 @@
+//! 应用状态与交互逻辑。界面绘制位于 `render` 子模块。
+
+mod render;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use chrono::{Local, LocalResult, NaiveDate, NaiveTime, TimeZone};
+use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue, ValueMapping};
+use gpui_kit::component::{IconName, StyledExt as _};
+use gpui_kit::*;
+
+use crate::core::config::{AppConfig, ConfigStore, PlayMode, Playlist};
+use crate::core::engine::{Engine, EngineSnapshot, EngineStatus};
+use crate::core::hotkey::GlobalHotkey;
+use crate::core::keymap::{
+    KEYMAP_FF14_ID, KEYMAP_YYS_ID, KeyMap, builtin_keymap, builtin_name, parse_key_string,
+};
+use crate::core::midi::MidiFile;
+use crate::core::ntp::{NtpClock, NtpSnapshot};
+use crate::core::platform::{self, WindowInfo};
+use crate::core::planner::{CHANNEL_COUNT, ChannelConfig, WindowTarget};
+use crate::core::util::{decode_text_bytes, format_time};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+pub struct Toast {
+    pub message: String,
+    pub kind: ToastKind,
+    pub expires_at: Instant,
+}
+
+/// 播放列表 Combobox 的选项：带文件夹图标、名称与曲目数量。
+#[derive(Clone)]
+pub(crate) struct PlaylistComboItem {
+    pub(crate) value: usize,
+    pub(crate) title: SharedString,
+    pub(crate) count: usize,
+}
+
+impl SearchableListItem for PlaylistComboItem {
+    type Value = usize;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(crate::theme::icon(
+                IconName::Folder,
+                15.,
+                crate::theme::col(crate::theme::MUTED),
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(crate::theme::col(crate::theme::FAINT))
+                    .child(format!("{} 首", self.count)),
+            )
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+/// 通道窗口下拉的选项：前台窗口 / 实际窗口 / 等待恢复的窗口。
+#[derive(Clone)]
+pub(crate) struct WindowComboItem {
+    pub(crate) value: String,
+    pub(crate) title: SharedString,
+    pub(crate) subtitle: SharedString,
+    pub(crate) icon: IconName,
+}
+
+impl WindowComboItem {
+    fn foreground() -> Self {
+        Self {
+            value: "none".to_string(),
+            title: "未选择".into(),
+            subtitle: "前台窗口（SendInput）".into(),
+            icon: IconName::Globe,
+        }
+    }
+
+    fn from_window(window: &WindowInfo) -> Self {
+        let title = if window.title.trim().is_empty() {
+            window.process.clone()
+        } else {
+            window.title.clone()
+        };
+        Self {
+            value: window_combo_key(window),
+            title: title.into(),
+            subtitle: format!("{} · PID {}", window.process, window.pid).into(),
+            icon: IconName::Frame,
+        }
+    }
+
+    fn pending(target: &WindowTarget) -> Self {
+        let title = if target.title.trim().is_empty() {
+            target.process.clone()
+        } else {
+            target.title.clone()
+        };
+        Self {
+            value: window_pending_key(target),
+            title: format!("{title}（等待恢复）").into(),
+            subtitle: format!("{} · PID {}", target.process, target.pid).into(),
+            icon: IconName::Frame,
+        }
+    }
+}
+
+impl SearchableListItem for WindowComboItem {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(crate::theme::icon(
+                self.icon.clone(),
+                15.,
+                crate::theme::col(crate::theme::MUTED),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .truncate()
+                            .child(self.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .truncate()
+                            .text_color(crate::theme::col(crate::theme::FAINT))
+                            .child(self.subtitle.clone()),
+                    ),
+            )
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        self.title.to_lowercase().contains(&query)
+            || self.subtitle.to_lowercase().contains(&query)
+    }
+}
+
+fn window_combo_key(window: &WindowInfo) -> String {
+    format!("window:{}:{}", window.hwnd, window.pid)
+}
+
+fn window_pending_key(target: &WindowTarget) -> String {
+    format!("pending:{}:{}:{}", target.pid, target.hwnd, target.title)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogKind {
+    NewPlaylist,
+    RenamePlaylist(usize),
+    ClearPlaylist,
+    DeletePlaylist(usize),
+}
+
+pub struct DialogState {
+    pub kind: DialogKind,
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub danger: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerKind {
+    Window(usize),
+    Track(usize),
+    Playlist,
+    Keymap,
+}
+
+pub struct PickerState {
+    pub kind: PickerKind,
+    pub query: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbPoint {
+    A,
+    B,
+}
+
+#[derive(Clone)]
+pub struct TrackDrag {
+    pub from: usize,
+    pub title: String,
+    pub subtitle: String,
+}
+
+impl Render for TrackDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_4()
+            .py_3()
+            .rounded(px(crate::theme::CONTROL_RADIUS))
+            .bg(crate::theme::col(crate::theme::ACCENT))
+            .text_color(crate::theme::col(0xFFFFFF))
+            .shadow_lg()
+            .child(self.title.clone())
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .opacity(0.75)
+                    .child(self.subtitle.clone()),
+            )
+    }
+}
+
+pub struct AppView {
+    pub(crate) config_store: ConfigStore,
+    pub(crate) config: AppConfig,
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) keymap: KeyMap,
+    pub(crate) midi: Option<Arc<MidiFile>>,
+    pub(crate) loaded_path: Option<String>,
+    pub(crate) selected_track: Option<usize>,
+    pub(crate) midi_cache: HashMap<String, Arc<MidiFile>>,
+    pub(crate) snapshot: EngineSnapshot,
+    pub(crate) last_completion_seq: u64,
+    pub(crate) ntp: NtpSnapshot,
+    pub(crate) last_second: i64,
+    pub(crate) windows: Vec<WindowInfo>,
+    pub(crate) last_window_scan: Instant,
+    pub(crate) elevated: bool,
+    pub(crate) hotkey: GlobalHotkey,
+    pub(crate) hotkey_registered: bool,
+    pub(crate) hotkey_error: Option<String>,
+    pub(crate) search_query: String,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) dialog_input: Entity<InputState>,
+    pub(crate) picker_input: Entity<InputState>,
+    pub(crate) binding_input: Entity<InputState>,
+    pub(crate) schedule_input: Entity<InputState>,
+    pub(crate) pitch_min_input: Entity<InputState>,
+    pub(crate) pitch_max_input: Entity<InputState>,
+    pub(crate) speed_input: Entity<InputState>,
+    pub(crate) speed_slider: Entity<SliderState>,
+    pub(crate) progress_slider: Entity<SliderState>,
+    pub(crate) ab_slider: Entity<SliderState>,
+    pub(crate) progress_dragging: bool,
+    pub(crate) track_combos: Vec<Entity<ComboboxState<SearchableVec<String>>>>,
+    pub(crate) transpose_inputs: Vec<Entity<InputState>>,
+    pub(crate) combo_track_labels: Vec<String>,
+    pub(crate) playlist_combo: Entity<ComboboxState<SearchableVec<PlaylistComboItem>>>,
+    pub(crate) combo_playlist_snapshot: Vec<(String, usize)>,
+    pub(crate) window_combos: Vec<Entity<ComboboxState<SearchableVec<WindowComboItem>>>>,
+    pub(crate) combo_window_snapshot: Vec<Vec<(String, String, String)>>,
+    pub(crate) dialog: Option<DialogState>,
+    pub(crate) picker: Option<PickerState>,
+    pub(crate) edit_pitch: u8,
+    pub(crate) toast: Option<Toast>,
+    pub(crate) custom_keymaps: Vec<(String, String)>,
+    pub(crate) ab_a: Option<f64>,
+    pub(crate) ab_b: Option<f64>,
+    pub(crate) ab_drag: Option<AbPoint>,
+    pub(crate) scrubbing: bool,
+    pub(crate) scrub_resume: bool,
+    pub(crate) channels_config_open: bool,
+    pub(crate) roll_bounds: Option<Bounds<Pixels>>,
+    pub(crate) schedule_original_target_ms: Option<f64>,
+    pub(crate) _subscriptions: Vec<Subscription>,
+}
+
+impl AppView {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        config_store: ConfigStore,
+        mut config: AppConfig,
+        startup_notice: Option<String>,
+    ) -> Self {
+        let (keymap, effective_source, effective_name, keymap_notice) =
+            load_configured_keymap(&config_store, &config);
+        if effective_source != config.keymap_source || effective_name != config.keymap_name {
+            config.keymap_source = effective_source;
+            config.keymap_name = effective_name;
+        }
+
+        let mut windows = platform::enumerate_windows();
+        let channels_changed = resolve_channel_windows(&mut config.channels, &windows);
+
+        let engine = Engine::new(
+            keymap.clone(),
+            config.channels.clone(),
+            config.options(),
+            config.speed,
+        );
+        let ntp = NtpClock::global();
+        ntp.start_auto_sync();
+
+        let hotkey = GlobalHotkey::start({
+            let engine = engine.clone();
+            move || {
+                engine.toggle_play();
+            }
+        });
+        let hotkey_registered = hotkey.is_registered();
+        let hotkey_error = hotkey.error();
+
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("按曲名搜索当前列表…")
+        });
+        let dialog_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入名称…"));
+        let picker_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索窗口标题、进程或音轨名…"));
+        let binding_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如 q、q+、c-、LMB*")
+        });
+        let schedule_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("HH:MM:SS")
+                .default_value(default_schedule_time())
+        });
+        let pitch_min_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .min(0.0)
+                .max(config.pitch_max as f64)
+                .step(1.0)
+                .default_value(config.pitch_min.to_string())
+        });
+        let pitch_max_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .min(config.pitch_min as f64)
+                .max(127.0)
+                .step(1.0)
+                .default_value(config.pitch_max.to_string())
+        });
+        let speed_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .min(0.1)
+                .max(100.0)
+                .step(0.1)
+                .default_value(format!("{:.1}", config.speed))
+        });
+        let mut transpose_inputs: Vec<Entity<InputState>> = Vec::new();
+        for index in 0..CHANNEL_COUNT {
+            let value = config.channels.get(index).map(|channel| channel.transpose).unwrap_or(0);
+            transpose_inputs.push(cx.new(|cx| {
+                InputState::new(window, cx)
+                    .min(-24.0)
+                    .max(24.0)
+                    .step(1.0)
+                    .default_value(value.to_string())
+            }));
+        }
+        let speed_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.1)
+                .max(100.0)
+                .step(0.1)
+                .mapping(ValueMapping::Logarithmic)
+                .default_value(config.speed as f32)
+        });
+        let progress_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.001)
+                .default_value(0.0_f32)
+        });
+        let ab_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.001)
+                .default_value((0.0_f32, 1.0_f32))
+        });
+        let mut track_combos: Vec<Entity<ComboboxState<SearchableVec<String>>>> = Vec::new();
+        for _ in 0..CHANNEL_COUNT {
+            track_combos.push(cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(vec!["全部音轨".to_string()]),
+                    Vec::new(),
+                    window,
+                    cx,
+                )
+            }));
+        }
+        let combo_track_labels = vec!["全部音轨".to_string()];
+        let playlist_combo_items: Vec<PlaylistComboItem> = config
+            .playlists
+            .iter()
+            .enumerate()
+            .map(|(index, playlist)| PlaylistComboItem {
+                value: index,
+                title: playlist.name.clone().into(),
+                count: playlist.files.len(),
+            })
+            .collect();
+        let combo_playlist_snapshot = playlist_combo_items
+            .iter()
+            .map(|item| (item.title.to_string(), item.count))
+            .collect();
+        let playlist_combo = cx.new(|cx| {
+            ComboboxState::new(
+                SearchableVec::new(playlist_combo_items),
+                Vec::new(),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let mut window_combos: Vec<Entity<ComboboxState<SearchableVec<WindowComboItem>>>> =
+            Vec::new();
+        for _ in 0..CHANNEL_COUNT {
+            window_combos.push(cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(vec![WindowComboItem::foreground()]),
+                    Vec::new(),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            }));
+        }
+        let combo_window_snapshot = vec![Vec::new(); CHANNEL_COUNT];
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &search_input,
+            window,
+            |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    if this.search_query != query {
+                        this.search_query = query;
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &dialog_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.confirm_dialog(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &picker_input,
+            window,
+            |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(picker) = &mut this.picker {
+                        picker.query = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &binding_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_binding(window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &schedule_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.schedule_from_input(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &pitch_min_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().to_string();
+                    if let Ok(parsed) = raw.trim().parse::<i32>() {
+                        let next = parsed.clamp(0, this.config.pitch_max as i32) as u8;
+                        if next != this.config.pitch_min {
+                            this.config.pitch_min = next;
+                            this.engine.set_options(this.config.options());
+                            this.save_config_quiet(cx);
+                            this.pitch_max_input.update(cx, |state, cx| {
+                                state.set_min(Some(next as f64), window, cx);
+                            });
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let text = this.config.pitch_min.to_string();
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                _ => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &pitch_max_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().to_string();
+                    if let Ok(parsed) = raw.trim().parse::<i32>() {
+                        let next = parsed.clamp(this.config.pitch_min as i32, 127) as u8;
+                        if next != this.config.pitch_max {
+                            this.config.pitch_max = next;
+                            this.engine.set_options(this.config.options());
+                            this.save_config_quiet(cx);
+                            this.pitch_min_input.update(cx, |state, cx| {
+                                state.set_max(Some(next as f64), window, cx);
+                            });
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let text = this.config.pitch_max.to_string();
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                _ => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &speed_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().to_string();
+                    if let Ok(parsed) = raw.trim().parse::<f64>() {
+                        let speed = ((parsed * 10.0).round() / 10.0).clamp(0.1, 100.0);
+                        if (speed - this.config.speed).abs() > 1e-9 {
+                            this.config.speed = speed;
+                            this.engine.set_speed(speed);
+                            this.save_config_quiet(cx);
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let text = format!("{:.1}", this.config.speed);
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                _ => {}
+            },
+        ));
+        for (index, input) in transpose_inputs.iter().enumerate() {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let raw = input.read(cx).value().to_string();
+                        if let Ok(parsed) = raw.trim().parse::<i32>() {
+                            let next = parsed.clamp(-24, 24);
+                            let changed = this
+                                .config
+                                .channels
+                                .get(index)
+                                .is_some_and(|channel| channel.transpose != next);
+                            if changed {
+                                this.config.channels[index].transpose = next;
+                                this.apply_channels(cx);
+                            }
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let value = this
+                            .config
+                            .channels
+                            .get(index)
+                            .map(|channel| channel.transpose)
+                            .unwrap_or(0);
+                        input.update(cx, |state, cx| {
+                            state.set_value(value.to_string(), window, cx);
+                        });
+                    }
+                    _ => {}
+                },
+            ));
+        }
+        subscriptions.push(cx.subscribe_in(
+            &speed_slider,
+            window,
+            |this, state, event: &SliderEvent, _, cx| {
+                match event {
+                    SliderEvent::Change(_) => {
+                        let speed = state.read(cx).value().end().clamp(0.1, 100.0) as f64;
+                        this.config.speed = speed;
+                        this.engine.set_speed(speed);
+                        cx.notify();
+                    }
+                    SliderEvent::Release(_) => {
+                        let speed = state.read(cx).value().end().clamp(0.1, 100.0) as f64;
+                        this.config.speed = speed;
+                        this.engine.set_speed(speed);
+                        this.save_config(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &progress_slider,
+            window,
+            |this, state, event: &SliderEvent, window, cx| {
+                let duration = this.midi.as_ref().map(|midi| midi.length).unwrap_or(0.0);
+                if duration <= 0.0 {
+                    return;
+                }
+                match event {
+                    SliderEvent::Change(value) => {
+                        if !this.progress_dragging {
+                            this.progress_dragging = true;
+                            this.scrub_resume = this.engine.snapshot().status == EngineStatus::Idle;
+                        }
+                        let time = value.end().clamp(0.0, 1.0) as f64 * duration;
+                        this.engine.seek(time);
+                        this.snapshot = this.engine.snapshot();
+                        cx.notify();
+                    }
+                    SliderEvent::Release(_) => {
+                        let time = state.read(cx).value().end().clamp(0.0, 1.0) as f64 * duration;
+                        this.engine.seek(time);
+                        this.progress_dragging = false;
+                        if this.scrub_resume {
+                            this.scrub_resume = false;
+                            this.engine.play();
+                        }
+                        this.snapshot = this.engine.snapshot();
+                        cx.notify();
+                        let _ = window;
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &ab_slider,
+            window,
+            |this, _, event: &SliderEvent, _, cx| {
+                let SliderEvent::Change(value) = event else {
+                    return;
+                };
+                let SliderValue::Range(start, end) = *value else {
+                    return;
+                };
+                let Some(midi) = this.midi.as_ref() else {
+                    return;
+                };
+                let duration = midi.length;
+                if duration <= 0.0 {
+                    return;
+                }
+                let a = start.clamp(0.0, 1.0) as f64 * duration;
+                let b = end.clamp(0.0, 1.0) as f64 * duration;
+                if b - a < 0.02 {
+                    return;
+                }
+                this.ab_a = Some(a);
+                this.ab_b = Some(b);
+                this.engine.set_loop_points(Some(a), Some(b));
+                cx.notify();
+            },
+        ));
+        for (index, combo) in track_combos.iter().enumerate() {
+            subscriptions.push(cx.subscribe(
+                combo,
+                move |this, _, event: &ComboboxEvent<SearchableVec<String>>, cx| {
+                    let ComboboxEvent::Change(values) = event else {
+                        return;
+                    };
+                    let Some(value) = values.first() else {
+                        return;
+                    };
+                    let labels = this.track_combo_labels();
+                    let track = if value == "全部音轨" {
+                        None
+                    } else {
+                        labels.iter().skip(1).position(|label| label == value)
+                    };
+                    if this
+                        .config
+                        .channels
+                        .get(index)
+                        .is_some_and(|channel| channel.track != track)
+                    {
+                        this.choose_track(index, track, cx);
+                    }
+                },
+            ));
+        }
+        subscriptions.push(cx.subscribe_in(
+            &playlist_combo,
+            window,
+            move |this,
+                  _,
+                  event: &ComboboxEvent<SearchableVec<PlaylistComboItem>>,
+                  window,
+                  cx| {
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                let Some(index) = values.first().copied() else {
+                    return;
+                };
+                if index < this.config.playlists.len() && this.config.current_playlist != index {
+                    this.switch_playlist(index, window, cx);
+                    this.sync_playlist_combo(window, cx);
+                }
+            },
+        ));
+        for (index, combo) in window_combos.iter().enumerate() {
+            subscriptions.push(cx.subscribe(
+                combo,
+                move |this, _, event: &ComboboxEvent<SearchableVec<WindowComboItem>>, cx| {
+                    let ComboboxEvent::Change(values) = event else {
+                        return;
+                    };
+                    let Some(value) = values.first() else {
+                        return;
+                    };
+                    if value == "none" {
+                        if this
+                            .config
+                            .channels
+                            .get(index)
+                            .is_some_and(|channel| channel.window.is_some())
+                        {
+                            this.choose_window(index, None, cx);
+                        }
+                    } else if let Some(window) = this
+                        .windows
+                        .iter()
+                        .find(|window| window_combo_key(window) == *value)
+                        .cloned()
+                    {
+                        let unchanged = this
+                            .config
+                            .channels
+                            .get(index)
+                            .and_then(|channel| channel.window.as_ref())
+                            .is_some_and(|target| {
+                                target.hwnd == window.hwnd && target.pid == window.pid
+                            });
+                        if !unchanged {
+                            this.choose_window(index, Some(&window), cx);
+                        }
+                    }
+                },
+            ));
+        }
+
+        let custom_keymaps = discover_custom_keymaps(&config_store);
+        let now = Instant::now();
+        let first_notice = startup_notice.or(keymap_notice);
+
+        let mut view = Self {
+            config_store,
+            config,
+            engine,
+            keymap,
+            midi: None,
+            loaded_path: None,
+            selected_track: None,
+            midi_cache: HashMap::new(),
+            snapshot: EngineSnapshot::default(),
+            last_completion_seq: 0,
+            ntp: ntp.snapshot(),
+            last_second: (ntp.now_unix_ms() / 1000.0) as i64,
+            windows: std::mem::take(&mut windows),
+            last_window_scan: now,
+            elevated: platform::is_elevated(),
+            hotkey,
+            hotkey_registered,
+            hotkey_error,
+            search_query: String::new(),
+            search_input,
+            dialog_input,
+            picker_input,
+            binding_input,
+            schedule_input,
+            pitch_min_input,
+            pitch_max_input,
+            speed_input,
+            speed_slider,
+            progress_slider,
+            ab_slider,
+            progress_dragging: false,
+            track_combos,
+            transpose_inputs,
+            combo_track_labels,
+            playlist_combo,
+            combo_playlist_snapshot,
+            window_combos,
+            combo_window_snapshot,
+            dialog: None,
+            picker: None,
+            edit_pitch: 60,
+            toast: None,
+            custom_keymaps,
+            ab_a: None,
+            ab_b: None,
+            ab_drag: None,
+            scrubbing: false,
+            scrub_resume: false,
+            channels_config_open: false,
+            roll_bounds: None,
+            schedule_original_target_ms: None,
+            _subscriptions: subscriptions,
+        };
+        view.snapshot = view.engine.snapshot();
+        view.last_completion_seq = view.snapshot.completion_seq;
+        view.config.speed = view.config.speed.clamp(0.1, 100.0);
+
+        let restored = view
+            .config
+            .last_file
+            .clone()
+            .filter(|path| {
+                view.config
+                    .current_playlist()
+                    .is_some_and(|playlist| playlist.files.iter().any(|file| file == path))
+            })
+            .filter(|path| Path::new(path).is_file());
+        let cli_file = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .find(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            extension.eq_ignore_ascii_case("mid")
+                                || extension.eq_ignore_ascii_case("midi")
+                        })
+            });
+        if let Some(path) = cli_file {
+            let path = path.to_string_lossy().into_owned();
+            if let Some(playlist) = view.config.current_playlist_mut() {
+                playlist.add_file(path.clone());
+            }
+            view.load_track(path, false, cx);
+        } else if let Some(path) = restored {
+            view.load_track(path, false, cx);
+        }
+        if channels_changed {
+            view.save_config_quiet(cx);
+        }
+        if let Some(notice) = first_notice {
+            view.toast(ToastKind::Warning, notice, cx);
+        }
+        if !view.config.last_file.as_deref().is_some_and(|p| view.loaded_path.as_deref() == Some(p)) {
+            // 上次文件已不存在：清掉旧路径，避免每次启动重复尝试。
+            if view.config.last_file.is_some() && view.loaded_path.is_none() {
+                view.config.last_file = None;
+                view.save_config_quiet(cx);
+            }
+        }
+        view.sync_binding_input(window, cx);
+        view.sync_playlist_combo(window, cx);
+        view.sync_window_combos(window, cx);
+
+        // 33ms 轮询引擎与网络时钟；只在数据变化时请求重绘。
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| this.poll_runtime(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        view
+    }
+
+    /// GPUI Kit Combobox 的音轨选项：第 0 项固定为全部音轨，其后与 MIDI 音轨一一对应。
+    fn track_combo_labels(&self) -> Vec<String> {
+        let mut labels = vec!["全部音轨".to_string()];
+        if let Some(midi) = &self.midi {
+            for (index, track) in midi.tracks.iter().enumerate() {
+                labels.push(format!(
+                    "{:02} · {}（{} 音符）",
+                    index + 1,
+                    crate::theme::truncate(&track.display_name(index), 22),
+                    track.note_count
+                ));
+            }
+        }
+        labels
+    }
+
+    /// 同步播放列表 Combobox 的选项（名称、曲目数）与当前选中项。
+    fn sync_playlist_combo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items: Vec<PlaylistComboItem> = self
+            .config
+            .playlists
+            .iter()
+            .enumerate()
+            .map(|(index, playlist)| PlaylistComboItem {
+                value: index,
+                title: playlist.name.clone().into(),
+                count: playlist.files.len(),
+            })
+            .collect();
+        let snapshot: Vec<(String, usize)> = items
+            .iter()
+            .map(|item| (item.title.to_string(), item.count))
+            .collect();
+        if snapshot != self.combo_playlist_snapshot {
+            self.playlist_combo.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(items), window, cx);
+            });
+            self.combo_playlist_snapshot = snapshot;
+        }
+        let current = self.config.current_playlist;
+        if self.config.playlists.get(current).is_some()
+            && self.playlist_combo.read(cx).selected_value() != Some(current)
+        {
+            self.playlist_combo.update(cx, |state, cx| {
+                state.set_selected_values(std::slice::from_ref(&current), window, cx);
+            });
+        }
+    }
+
+    fn window_combo_items(&self, channel_index: usize) -> Vec<WindowComboItem> {
+        let mut items = vec![WindowComboItem::foreground()];
+        items.extend(self.windows.iter().map(WindowComboItem::from_window));
+        if let Some(target) = self
+            .config
+            .channels
+            .get(channel_index)
+            .and_then(|channel| channel.window.as_ref())
+        {
+            if resolved_window(target, &self.windows).is_none() {
+                items.push(WindowComboItem::pending(target));
+            }
+        }
+        items
+    }
+
+    fn window_combo_value(&self, channel_index: usize) -> String {
+        match self
+            .config
+            .channels
+            .get(channel_index)
+            .and_then(|channel| channel.window.as_ref())
+        {
+            None => "none".to_string(),
+            Some(target) => resolved_window(target, &self.windows)
+                .map(|window| window_combo_key(&window))
+                .unwrap_or_else(|| window_pending_key(target)),
+        }
+    }
+
+    fn sync_window_combos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items_by_channel: Vec<Vec<WindowComboItem>> = (0..CHANNEL_COUNT)
+            .map(|index| self.window_combo_items(index))
+            .collect();
+        let signatures: Vec<Vec<(String, String, String)>> = items_by_channel
+            .iter()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        (
+                            item.value.clone(),
+                            item.title.to_string(),
+                            item.subtitle.to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        if signatures != self.combo_window_snapshot {
+            for (combo, items) in self.window_combos.iter().zip(items_by_channel.iter()) {
+                combo.update(cx, |state, cx| {
+                    state.set_items(SearchableVec::new(items.clone()), window, cx);
+                });
+            }
+            self.combo_window_snapshot = signatures;
+        }
+        let desired: Vec<String> = (0..CHANNEL_COUNT)
+            .map(|index| self.window_combo_value(index))
+            .collect();
+        for (combo, value) in self.window_combos.iter().zip(desired.into_iter()) {
+            if combo.read(cx).selected_value().as_deref() != Some(value.as_str()) {
+                combo.update(cx, |state, cx| {
+                    state.set_selected_values(std::slice::from_ref(&value), window, cx);
+                });
+            }
+        }
+    }
+
+    /// MIDI 载入/卸载后刷新 Combobox 的选项；任何程序性选择变化都同步回当前通道配置。
+    fn sync_track_combos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let labels = self.track_combo_labels();
+        if labels != self.combo_track_labels {
+            for combo in &self.track_combos {
+                combo.update(cx, |state, cx| {
+                    state.set_items(SearchableVec::new(labels.clone()), window, cx);
+                });
+            }
+            self.combo_track_labels = labels.clone();
+        }
+        let desired: Vec<String> = self
+            .config
+            .channels
+            .iter()
+            .map(|channel| {
+                channel
+                    .track
+                    .and_then(|index| labels.get(index + 1).cloned())
+                    .unwrap_or_else(|| labels[0].clone())
+            })
+            .collect();
+        for (combo, label) in self.track_combos.iter().zip(desired.into_iter()) {
+            if combo.read(cx).selected_value().as_deref() != Some(label.as_str()) {
+                combo.update(cx, |state, cx| {
+                    state.set_selected_values(std::slice::from_ref(&label), window, cx);
+                });
+            }
+        }
+    }
+
+    fn poll_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut redraw = false;
+        let snapshot = self.engine.snapshot();
+        if snapshot != self.snapshot {
+            redraw = true;
+        }
+        if snapshot.completion_seq != self.last_completion_seq {
+            self.last_completion_seq = snapshot.completion_seq;
+            self.snapshot = snapshot.clone();
+            redraw = true;
+            self.handle_completion(cx);
+        } else {
+            self.snapshot = snapshot;
+        }
+
+        // GPUI Kit Slider 是进度显示与拖动的唯一来源：播放线程前进时同步滑块值。
+        let duration = self
+            .midi
+            .as_ref()
+            .map(|midi| midi.length)
+            .unwrap_or(0.0);
+        if duration > 0.0 && !self.progress_dragging {
+            let target = (self.snapshot.current_time / duration).clamp(0.0, 1.0) as f32;
+            let current = self.progress_slider.read(cx).value().end();
+            if (current - target).abs() > 0.0005 {
+                self.progress_slider.update(cx, |state, cx| {
+                    state.set_value(target, window, cx);
+                });
+            }
+        }
+        // 未启用 AB 时把范围滑块复位为整首，避免下次调整时从历史区间开始。
+        if self.ab_a.is_none() {
+            let needs_reset = match self.ab_slider.read(cx).value() {
+                SliderValue::Range(start, end) => {
+                    (start - 0.0).abs() > 0.0005 || (end - 1.0).abs() > 0.0005
+                }
+                SliderValue::Single(_) => true,
+            };
+            if needs_reset {
+                self.ab_slider.update(cx, |state, cx| {
+                    state.set_value((0.0_f32, 1.0_f32), window, cx);
+                });
+            }
+        }
+        self.sync_track_combos(window, cx);
+        self.sync_playlist_combo(window, cx);
+        self.sync_window_combos(window, cx);
+
+        let ntp = NtpClock::global().snapshot();
+        if ntp.synced != self.ntp.synced
+            || ntp.syncing != self.ntp.syncing
+            || ntp.last_sync_unix_ms != self.ntp.last_sync_unix_ms
+            || ntp.last_error != self.ntp.last_error
+        {
+            self.ntp = ntp;
+            redraw = true;
+        }
+
+        let second = (NtpClock::global().now_unix_ms() / 1000.0) as i64;
+        if second != self.last_second {
+            self.last_second = second;
+            redraw = true;
+        }
+
+        if self.snapshot.status != EngineStatus::Scheduled && self.schedule_original_target_ms.is_some()
+        {
+            self.schedule_original_target_ms = None;
+            redraw = true;
+        }
+
+        let hotkey_registered = self.hotkey.is_registered();
+        let hotkey_error = self.hotkey.error();
+        if hotkey_registered != self.hotkey_registered || hotkey_error != self.hotkey_error {
+            self.hotkey_registered = hotkey_registered;
+            self.hotkey_error = hotkey_error;
+            redraw = true;
+        }
+
+        if self.toast.as_ref().is_some_and(|toast| Instant::now() >= toast.expires_at) {
+            self.toast = None;
+            redraw = true;
+        }
+
+        let now = Instant::now();
+        if now.duration_since(self.last_window_scan) >= Duration::from_secs(3) {
+            self.last_window_scan = now;
+            if self.rescan_windows(cx) {
+                redraw = true;
+            }
+        }
+
+        if redraw || self.snapshot.status == EngineStatus::Playing {
+            cx.notify();
+        }
+    }
+
+    fn handle_completion(&mut self, cx: &mut Context<Self>) {
+        match self.config.play_mode {
+            PlayMode::Single => {
+                self.toast(ToastKind::Info, "播放完成", cx);
+            }
+            PlayMode::SingleLoop => {
+                self.engine.seek(0.0);
+                self.engine.play();
+                self.snapshot = self.engine.snapshot();
+                cx.notify();
+            }
+            PlayMode::List | PlayMode::ListLoop | PlayMode::Random => {
+                let in_current = self.loaded_path.as_ref().is_some_and(|loaded| {
+                    self.config
+                        .current_playlist()
+                        .is_some_and(|playlist| playlist.files.iter().any(|file| file == loaded))
+                });
+                if in_current {
+                    self.skip_track(1, cx);
+                } else {
+                    self.toast(ToastKind::Info, "曲目不在当前播放列表，自动切换已停止", cx);
+                }
+            }
+        }
+    }
+
+    fn rescan_windows(&mut self, cx: &mut Context<Self>) -> bool {
+        let windows = platform::enumerate_windows();
+        let mut channels = self.config.channels.clone();
+        let changed = resolve_channel_windows(&mut channels, &windows);
+        let list_changed = windows != self.windows;
+        self.windows = windows;
+        if changed {
+            self.config.channels = channels;
+            self.engine.set_channels(self.config.channels.clone());
+            self.save_config_quiet(cx);
+            self.toast(ToastKind::Info, "目标窗口列表已更新，通道绑定已自动恢复", cx);
+        }
+        changed || list_changed
+    }
+
+    pub fn toast(&mut self, kind: ToastKind, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            kind,
+            expires_at: Instant::now() + Duration::from_secs(4),
+        });
+        cx.notify();
+    }
+
+    fn save_config(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.config_store.save(&self.config) {
+            self.toast(ToastKind::Error, format!("保存配置失败：{error}"), cx);
+        }
+    }
+
+    fn save_config_quiet(&mut self, _cx: &mut Context<Self>) {
+        let _ = self.config_store.save(&self.config);
+    }
+
+    fn apply_channels(&mut self, cx: &mut Context<Self>) {
+        self.engine.set_channels(self.config.channels.clone());
+        self.save_config(cx);
+        cx.notify();
+    }
+
+    fn open_channel_config(&mut self, cx: &mut Context<Self>) {
+        self.channels_config_open = true;
+        cx.notify();
+    }
+
+    fn close_channel_config(&mut self, cx: &mut Context<Self>) {
+        self.channels_config_open = false;
+        cx.notify();
+    }
+
+    fn apply_options(&mut self, cx: &mut Context<Self>) {
+        self.engine.set_options(self.config.options());
+        self.save_config(cx);
+        cx.notify();
+    }
+
+    // ───────────────────────── 播放与曲目 ─────────────────────────
+
+    pub fn toggle_playback_click(&mut self, cx: &mut Context<Self>) {
+        if self.midi.is_none() {
+            let first = self
+                .config
+                .current_playlist()
+                .and_then(|playlist| playlist.files.iter().find(|path| Path::new(path).is_file()).cloned());
+            if let Some(path) = first {
+                if self.load_track(path, false, cx) {
+                    self.engine.play();
+                }
+            } else {
+                self.toast(ToastKind::Info, "先导入一首 MIDI 曲目吧", cx);
+            }
+        } else if self.engine.snapshot().status == EngineStatus::Playing {
+            self.engine.pause();
+        } else {
+            self.engine.play();
+        }
+        self.snapshot = self.engine.snapshot();
+        cx.notify();
+    }
+
+    pub fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        self.engine.stop();
+        self.snapshot = self.engine.snapshot();
+        self.toast(ToastKind::Info, "已停止 · AB 循环点已保留", cx);
+    }
+
+    fn skip_track(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let files = self
+            .config
+            .current_playlist()
+            .map(|playlist| playlist.files.clone())
+            .unwrap_or_default();
+        let count = files.len();
+        if count == 0 {
+            self.toast(ToastKind::Info, "当前播放列表为空", cx);
+            return;
+        }
+        let current = self
+            .loaded_path
+            .as_ref()
+            .and_then(|loaded| files.iter().position(|file| file == loaded));
+        let candidates = navigate_candidates(
+            self.config.play_mode,
+            count,
+            current,
+            direction,
+        );
+        let mut attempted = 0usize;
+        for index in candidates {
+            attempted += 1;
+            let path = files[index].clone();
+            if !Path::new(&path).is_file() {
+                continue;
+            }
+            if self.load_track(path.clone(), false, cx) {
+                self.engine.play();
+                self.snapshot = self.engine.snapshot();
+                self.toast(
+                    ToastKind::Info,
+                    format!("正在播放 · {}", file_stem(&path)),
+                    cx,
+                );
+                return;
+            }
+            if attempted >= count {
+                break;
+            }
+        }
+        self.engine.stop();
+        self.snapshot = self.engine.snapshot();
+        self.toast(
+            ToastKind::Warning,
+            if direction > 0 {
+                "播放列表已播完，或没有可播放的曲目"
+            } else {
+                "没有找到可播放的曲目"
+            },
+            cx,
+        );
+    }
+
+    fn load_track(&mut self, path: String, autoplay: bool, cx: &mut Context<Self>) -> bool {
+        if self.loaded_path.as_deref() == Some(path.as_str()) && self.midi.is_some() {
+            self.selected_track = self.current_loaded_position();
+            if autoplay {
+                self.engine.play();
+                self.snapshot = self.engine.snapshot();
+                self.toast(ToastKind::Info, format!("正在播放 · {}", file_stem(&path)), cx);
+            }
+            cx.notify();
+            return true;
+        }
+        let midi = if let Some(cached) = self.midi_cache.get(&path) {
+            cached.clone()
+        } else {
+            match MidiFile::load(&path) {
+                Ok(midi) => {
+                    let midi = Arc::new(midi);
+                    self.midi_cache.insert(path.clone(), midi.clone());
+                    midi
+                }
+                Err(error) => {
+                    self.toast(
+                        ToastKind::Error,
+                        format!("无法加载 {}：{}", file_stem(&path), short_error(&error)),
+                        cx,
+                    );
+                    return false;
+                }
+            }
+        };
+
+        let mut channels_changed = false;
+        for channel in &mut self.config.channels {
+            if channel.track.take().is_some() {
+                channels_changed = true;
+            }
+        }
+        if channels_changed {
+            self.engine.set_channels(self.config.channels.clone());
+        }
+
+        self.midi = Some(midi.clone());
+        self.loaded_path = Some(path.clone());
+        self.selected_track = self.current_loaded_position();
+        self.config.last_file = Some(path.clone());
+        self.ab_a = None;
+        self.ab_b = None;
+        self.ab_drag = None;
+        self.scrubbing = false;
+        self.progress_dragging = false;
+        self.scrub_resume = false;
+        self.engine.load_midi(midi);
+        self.snapshot = self.engine.snapshot();
+        self.last_completion_seq = self.snapshot.completion_seq;
+        if autoplay {
+            self.engine.play();
+            self.snapshot = self.engine.snapshot();
+        }
+        self.save_config(cx);
+        if channels_changed {
+            self.toast(
+                ToastKind::Info,
+                "已切换曲目：所有通道音轨已重置为「全部音轨」",
+                cx,
+            );
+        }
+        cx.notify();
+        true
+    }
+
+    fn current_loaded_position(&self) -> Option<usize> {
+        let loaded = self.loaded_path.as_ref()?;
+        self.config
+            .current_playlist()?
+            .files
+            .iter()
+            .position(|file| file == loaded)
+    }
+
+    fn unload_current(&mut self, cx: &mut Context<Self>) {
+        self.midi = None;
+        self.loaded_path = None;
+        self.selected_track = None;
+        self.ab_a = None;
+        self.ab_b = None;
+        self.ab_drag = None;
+        self.scrubbing = false;
+        self.progress_dragging = false;
+        self.scrub_resume = false;
+        self.config.last_file = None;
+        self.engine.unload();
+        self.snapshot = self.engine.snapshot();
+        self.last_completion_seq = self.snapshot.completion_seq;
+        self.save_config_quiet(cx);
+        cx.notify();
+    }
+
+    pub fn import_midi_files(&mut self, cx: &mut Context<Self>) {
+        // 必须使用异步文件对话框：同步的 IFileOpenDialog 会在 GPUI 的更新回调中启动嵌套
+        // 消息循环，定时器再次借用 App 时会触发 RefCell already borrowed 并使程序退出。
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("选择 MIDI 文件")
+                .add_filter("MIDI 文件", &["mid", "midi"])
+                .pick_files()
+                .await;
+            let Some(files) = picked else { return };
+            let paths = files
+                .into_iter()
+                .map(|file| file.path().to_path_buf())
+                .collect::<Vec<_>>();
+            let _ = this.update(cx, |this, cx| this.import_midi_paths(paths, cx));
+        })
+        .detach();
+    }
+
+    fn import_midi_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut added = Vec::new();
+        for path in paths {
+            let is_midi = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"));
+            if !is_midi {
+                continue;
+            }
+            let path_string = path.to_string_lossy().into_owned();
+            if let Some(playlist) = self.config.playlists.get_mut(self.config.current_playlist) {
+                if playlist.add_file(path_string.clone()) {
+                    added.push(path_string);
+                }
+            }
+        }
+        if added.is_empty() {
+            self.toast(ToastKind::Warning, "没有新增 MIDI 文件（重复或格式不支持）", cx);
+            return;
+        }
+        let count = added.len();
+        self.save_config_quiet(cx);
+        if self.loaded_path.is_none() {
+            let first = added[0].clone();
+            self.load_track(first, false, cx);
+        } else {
+            self.selected_track = self.current_loaded_position();
+        }
+        self.toast(ToastKind::Success, format!("已导入 {count} 首 MIDI 曲目"), cx);
+        cx.notify();
+    }
+
+    pub fn export_keymap(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("导出键位映射")
+                .set_file_name("keymap.txt")
+                .add_filter("键位文本", &["txt"])
+                .save_file()
+                .await;
+            let Some(file) = picked else { return };
+            let path = file.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| match this.keymap.save(&path) {
+                Ok(()) => this.toast(
+                    ToastKind::Success,
+                    format!("键位已导出到 {}", path.display()),
+                    cx,
+                ),
+                Err(error) => this.toast(ToastKind::Error, format!("导出失败：{error}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_keymap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("导入键位映射 (.txt)")
+                .add_filter("键位文本", &["txt"])
+                .pick_file()
+                .await;
+            let Some(file) = picked else { return };
+            let source = file.path().to_path_buf();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.import_keymap_path(source, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn import_keymap_path(&mut self, source: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(bytes) = std::fs::read(&source) else {
+            self.toast(ToastKind::Error, "无法读取所选键位文件", cx);
+            return;
+        };
+        let text = decode_text_bytes(&bytes);
+        let Ok((map, stats)) = KeyMap::from_text(&text) else {
+            self.toast(ToastKind::Error, "文件中没有有效的键位映射", cx);
+            return;
+        };
+        if let Err(error) = std::fs::create_dir_all(&self.config_store.keymaps_dir) {
+            self.toast(ToastKind::Error, format!("无法创建键位目录：{error}"), cx);
+            return;
+        }
+        let base = source
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("自定义键位");
+        let base = sanitize_filename(base);
+        let mut filename = format!("{base}.txt");
+        let mut counter = 2usize;
+        while self.config_store.keymaps_dir.join(&filename).exists() {
+            filename = format!("{base} ({counter}).txt");
+            counter += 1;
+        }
+        let destination = self.config_store.keymaps_dir.join(&filename);
+        if let Err(error) = std::fs::write(&destination, &bytes) {
+            self.toast(ToastKind::Error, format!("无法保存键位文件：{error}"), cx);
+            return;
+        }
+        let source_id = format!("keymaps/{filename}");
+        let name = filename.trim_end_matches(".txt").to_owned();
+        self.keymap = map;
+        self.config.keymap_source = source_id;
+        self.config.keymap_name = name.clone();
+        self.custom_keymaps = discover_custom_keymaps(&self.config_store);
+        self.engine.set_keymap(self.keymap.clone());
+        self.sync_binding_input(window, cx);
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Success,
+            format!("已导入键位方案「{name}」· {} 条有效映射", stats.valid),
+            cx,
+        );
+    }
+
+    fn select_keymap(
+        &mut self,
+        source: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let loaded = if let Some(map) = builtin_keymap(source) {
+            Ok(map)
+        } else {
+            KeyMap::load(keymap_source_path(&self.config_store, source))
+                .map(|(map, _)| map)
+                .map_err(|error| error.to_string())
+        };
+        let map = match loaded {
+            Ok(map) => map,
+            Err(error) => {
+                self.toast(ToastKind::Error, format!("无法加载键位方案：{error}"), cx);
+                return;
+            }
+        };
+        self.keymap = map;
+        self.config.keymap_source = source.to_owned();
+        self.config.keymap_name = name.to_owned();
+        if source == KEYMAP_FF14_ID {
+            self.config.pitch_min = 48;
+            self.config.pitch_max = 84;
+        } else if source == KEYMAP_YYS_ID {
+            self.config.pitch_min = 48;
+            self.config.pitch_max = 83;
+        }
+        self.sync_pitch_inputs(window, cx);
+        self.engine.set_keymap(self.keymap.clone());
+        self.engine.set_options(self.config.options());
+        self.sync_binding_input(window, cx);
+        self.save_config_quiet(cx);
+        self.toast(ToastKind::Success, format!("已切换到「{name}」"), cx);
+        cx.notify();
+    }
+
+    /// 键位预设会调整目标音域：把新的上下限写回两个 NumberInput，并同步允许的输入范围。
+    fn sync_pitch_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let min = self.config.pitch_min;
+        let max = self.config.pitch_max;
+        self.pitch_min_input.update(cx, |state, cx| {
+            state.set_min(Some(0.0), window, cx);
+            state.set_max(Some(max as f64), window, cx);
+            state.set_value(min.to_string(), window, cx);
+        });
+        self.pitch_max_input.update(cx, |state, cx| {
+            state.set_min(Some(min as f64), window, cx);
+            state.set_max(Some(127.0), window, cx);
+            state.set_value(max.to_string(), window, cx);
+        });
+    }
+
+    fn delete_custom_keymap(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = keymap_source_path(&self.config_store, source);
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        self.custom_keymaps = discover_custom_keymaps(&self.config_store);
+        let name = builtin_name(KEYMAP_FF14_ID);
+        self.select_keymap(KEYMAP_FF14_ID, name, window, cx);
+    }
+
+    // ───────────────────────── 键位编辑 ─────────────────────────
+
+    fn sync_binding_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mapping = self.keymap.mapping(self.edit_pitch);
+        let value = mapping.key_string();
+        self.binding_input.update(cx, |state, cx| {
+            state.set_value(value, window, cx);
+        });
+    }
+
+    fn select_edit_pitch(&mut self, pitch: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_pitch = pitch.min(127);
+        self.sync_binding_input(window, cx);
+        cx.notify();
+    }
+
+    fn step_edit_pitch(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let pitch = (self.edit_pitch as i32 + delta).clamp(0, 127) as u8;
+        self.select_edit_pitch(pitch, window, cx);
+    }
+
+    fn ensure_writable_keymap(&mut self) -> Result<PathBuf, String> {
+        if builtin_keymap(&self.config.keymap_source).is_some() {
+            std::fs::create_dir_all(&self.config_store.keymaps_dir)
+                .map_err(|error| format!("无法创建键位目录：{error}"))?;
+            let base = format!("{} 自定义", builtin_name(&self.config.keymap_source));
+            let base = sanitize_filename(&base);
+            let mut filename = format!("{base}.txt");
+            let mut counter = 2usize;
+            while self.config_store.keymaps_dir.join(&filename).exists() {
+                filename = format!("{base} ({counter}).txt");
+                counter += 1;
+            }
+            let path = self.config_store.keymaps_dir.join(&filename);
+            self.keymap
+                .save(&path)
+                .map_err(|error| format!("无法创建自定义键位：{error}"))?;
+            let name = filename.trim_end_matches(".txt").to_owned();
+            self.config.keymap_source = format!("keymaps/{filename}");
+            self.config.keymap_name = name;
+            self.custom_keymaps = discover_custom_keymaps(&self.config_store);
+        }
+        let path = keymap_source_path(&self.config_store, &self.config.keymap_source);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        Ok(path)
+    }
+
+    fn apply_binding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.binding_input.read(cx).value().to_string();
+        let Some(mapping) = parse_key_string(&raw) else {
+            self.toast(
+                ToastKind::Error,
+                format!("无法识别按键「{}」，请输入如 q、q+、c-、LMB*", raw.trim()),
+                cx,
+            );
+            return;
+        };
+        let path = match self.ensure_writable_keymap() {
+            Ok(path) => path,
+            Err(error) => {
+                self.toast(ToastKind::Error, error, cx);
+                return;
+            }
+        };
+        self.keymap.insert(self.edit_pitch, mapping);
+        if let Err(error) = self.keymap.save(&path) {
+            self.toast(ToastKind::Error, format!("保存键位失败：{error}"), cx);
+            return;
+        }
+        self.engine.set_keymap(self.keymap.clone());
+        self.sync_binding_input(window, cx);
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Success,
+            format!(
+                "{} 已绑定到 {}",
+                crate::core::keymap::note_name(self.edit_pitch),
+                mapping.key_string()
+            ),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn clear_binding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = match self.ensure_writable_keymap() {
+            Ok(path) => path,
+            Err(error) => {
+                self.toast(ToastKind::Error, error, cx);
+                return;
+            }
+        };
+        self.keymap.remove(self.edit_pitch);
+        if let Err(error) = self.keymap.save(&path) {
+            self.toast(ToastKind::Error, format!("保存键位失败：{error}"), cx);
+            return;
+        }
+        self.engine.set_keymap(self.keymap.clone());
+        self.sync_binding_input(window, cx);
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Info,
+            format!("已清除 {} 的键位", crate::core::keymap::note_name(self.edit_pitch)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn adapt_pitch_range(&mut self, cx: &mut Context<Self>) {
+        let pitches: Vec<u8> = self.keymap.mappings().keys().copied().collect();
+        if let (Some(min), Some(max)) = (pitches.first(), pitches.last()) {
+            self.config.pitch_min = *min;
+            self.config.pitch_max = *max;
+            self.engine.set_options(self.config.options());
+            self.save_config_quiet(cx);
+            self.toast(ToastKind::Info, format!("目标音域已适配为 {min}–{max}"), cx);
+        }
+    }
+
+    // ───────────────────────── 通道 ─────────────────────────
+
+    fn set_channel_enabled(&mut self, index: usize, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(channel) = self.config.channels.get_mut(index) {
+            channel.enabled = enabled;
+            self.apply_channels(cx);
+        }
+    }
+
+    fn set_channel_auto(&mut self, index: usize, auto: bool, cx: &mut Context<Self>) {
+        if let Some(channel) = self.config.channels.get_mut(index) {
+            channel.auto_transpose = auto;
+            self.apply_channels(cx);
+        }
+    }
+
+    fn step_channel_transpose(&mut self, index: usize, delta: i32, cx: &mut Context<Self>) {
+        if let Some(channel) = self.config.channels.get_mut(index) {
+            channel.transpose = (channel.transpose + delta).clamp(-24, 24);
+            self.apply_channels(cx);
+        }
+    }
+
+    fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = Some(PickerState {
+            kind,
+            query: String::new(),
+        });
+        self.picker_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        let handle = self.picker_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        self.picker = None;
+        cx.notify();
+    }
+
+    fn choose_window(
+        &mut self,
+        channel_index: usize,
+        choice: Option<&WindowInfo>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(channel) = self.config.channels.get_mut(channel_index) {
+            channel.window = choice.map(WindowInfo::to_target);
+            self.apply_channels(cx);
+            self.toast(
+                ToastKind::Info,
+                choice.map_or_else(
+                    || format!("通道 {} 将发送到前台窗口（SendInput）", channel_index + 1),
+                    |window| format!("通道 {} 已指向：{}", channel_index + 1, window.title),
+                ),
+                cx,
+            );
+        }
+        self.close_picker(cx);
+    }
+
+    fn choose_track(&mut self, channel_index: usize, track: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(channel) = self.config.channels.get_mut(channel_index) {
+            channel.track = track;
+            self.apply_channels(cx);
+            self.toast(
+                ToastKind::Info,
+                match track {
+                    Some(index) => format!("通道 {} 已选择音轨 {}", channel_index + 1, index + 1),
+                    None => format!("通道 {} 将播放全部非打击乐音轨", channel_index + 1),
+                },
+                cx,
+            );
+        }
+        self.close_picker(cx);
+    }
+
+    // ───────────────────────── 播放列表 ─────────────────────────
+
+    fn open_new_playlist_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = unique_playlist_name(&self.config.playlists, "新列表");
+        self.dialog = Some(DialogState {
+            kind: DialogKind::NewPlaylist,
+            title: "新建播放列表".into(),
+            message: "给新的播放列表取一个名字".into(),
+            confirm_label: "创建".into(),
+            danger: false,
+        });
+        self.dialog_input.update(cx, |state, cx| {
+            state.set_value(name, window, cx);
+        });
+        let handle = self.dialog_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn open_rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.config.current_playlist;
+        let Some(playlist) = self.config.playlists.get(index) else {
+            return;
+        };
+        let name = playlist.name.clone();
+        self.dialog = Some(DialogState {
+            kind: DialogKind::RenamePlaylist(index),
+            title: "重命名播放列表".into(),
+            message: "输入一个新的名称".into(),
+            confirm_label: "保存".into(),
+            danger: false,
+        });
+        self.dialog_input.update(cx, |state, cx| {
+            state.set_value(name, window, cx);
+        });
+        let handle = self.dialog_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn open_confirm_dialog(&mut self, kind: DialogKind, cx: &mut Context<Self>) {
+        let (title, message, confirm_label, danger) = match kind {
+            DialogKind::ClearPlaylist => (
+                "清空播放列表",
+                "将移除此列表中的所有曲目，但不会删除磁盘上的 MIDI 文件。",
+                "清空列表",
+                true,
+            ),
+            DialogKind::DeletePlaylist(_) => {
+                (
+                    "删除播放列表",
+                    "确认删除这个播放列表吗？其中的曲目文件不会被删除。",
+                    "删除列表",
+                    true,
+                )
+            }
+            _ => return,
+        };
+        self.dialog = Some(DialogState {
+            kind,
+            title: title.into(),
+            message: message.into(),
+            confirm_label: confirm_label.into(),
+            danger,
+        });
+        cx.notify();
+    }
+
+    fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        cx.notify();
+    }
+
+    fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        match dialog.kind {
+            DialogKind::NewPlaylist => {
+                let name = self.dialog_input.read(cx).value().trim().to_string();
+                let name = if name.is_empty() {
+                    "新列表".to_string()
+                } else {
+                    name
+                };
+                let name = unique_playlist_name(&self.config.playlists, &name);
+                self.config.playlists.push(Playlist {
+                    name: name.clone(),
+                    files: Vec::new(),
+                });
+                self.config.current_playlist = self.config.playlists.len() - 1;
+                self.search_query.clear();
+                self.search_input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.save_config_quiet(cx);
+                self.toast(ToastKind::Success, format!("已创建播放列表「{name}」"), cx);
+            }
+            DialogKind::RenamePlaylist(index) => {
+                let name = self.dialog_input.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    self.dialog = Some(dialog);
+                    self.toast(ToastKind::Warning, "播放列表名称不能为空", cx);
+                    return;
+                }
+                if self
+                    .config
+                    .playlists
+                    .iter()
+                    .enumerate()
+                    .any(|(i, playlist)| i != index && playlist.name == name)
+                {
+                    self.dialog = Some(dialog);
+                    self.toast(ToastKind::Warning, "已存在同名播放列表", cx);
+                    return;
+                }
+                if let Some(playlist) = self.config.playlists.get_mut(index) {
+                    playlist.name = name.clone();
+                }
+                self.save_config_quiet(cx);
+                self.toast(ToastKind::Success, format!("已重命名为「{name}」"), cx);
+            }
+            DialogKind::ClearPlaylist => {
+                let had_loaded = self.loaded_path.as_ref().is_some_and(|loaded| {
+                    self.config
+                        .current_playlist()
+                        .is_some_and(|playlist| playlist.files.iter().any(|file| file == loaded))
+                });
+                if let Some(playlist) = self.config.current_playlist_mut() {
+                    playlist.files.clear();
+                }
+                self.selected_track = None;
+                self.search_query.clear();
+                self.search_input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                if had_loaded {
+                    self.unload_current(cx);
+                } else {
+                    self.save_config_quiet(cx);
+                }
+                self.toast(ToastKind::Info, "播放列表已清空（文件仍保留在磁盘上）", cx);
+            }
+            DialogKind::DeletePlaylist(index) => {
+                if self.config.playlists.len() <= 1 {
+                    self.toast(ToastKind::Warning, "至少需要保留一个播放列表", cx);
+                    return;
+                }
+                if index >= self.config.playlists.len() {
+                    return;
+                }
+                let deleted = self.config.playlists.remove(index);
+                if self.config.current_playlist >= self.config.playlists.len() {
+                    self.config.current_playlist = self.config.playlists.len() - 1;
+                } else if self.config.current_playlist > index {
+                    self.config.current_playlist -= 1;
+                }
+                self.selected_track = self.current_loaded_position();
+                if self
+                    .loaded_path
+                    .as_ref()
+                    .is_some_and(|loaded| deleted.files.iter().any(|file| file == loaded))
+                    && self.snapshot.status != EngineStatus::Idle
+                {
+                    self.engine.stop();
+                    self.snapshot = self.engine.snapshot();
+                }
+                self.search_query.clear();
+                self.search_input.update(cx, |state, cx| {
+                    state.set_value("", window, cx);
+                });
+                self.save_config_quiet(cx);
+                self.toast(ToastKind::Info, format!("已删除播放列表「{}」", deleted.name), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn switch_playlist(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.config.playlists.len() {
+            return;
+        }
+        self.config.current_playlist = index;
+        self.selected_track = self.current_loaded_position();
+        self.search_query.clear();
+        self.search_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.save_config_quiet(cx);
+        cx.notify();
+    }
+
+    fn click_track_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let path = self
+            .config
+            .current_playlist()
+            .and_then(|playlist| playlist.files.get(index))
+            .cloned();
+        if let Some(path) = path {
+            self.selected_track = Some(index);
+            if self.loaded_path.as_deref() != Some(path.as_str()) {
+                self.load_track(path, false, cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    fn play_track_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let path = self
+            .config
+            .current_playlist()
+            .and_then(|playlist| playlist.files.get(index))
+            .cloned();
+        if let Some(path) = path {
+            self.selected_track = Some(index);
+            if self.load_track(path.clone(), false, cx) {
+                self.engine.play();
+                self.snapshot = self.engine.snapshot();
+                self.toast(ToastKind::Info, format!("正在播放 · {}", file_stem(&path)), cx);
+            }
+        }
+    }
+
+    fn restart_track_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let path = self
+            .config
+            .current_playlist()
+            .and_then(|playlist| playlist.files.get(index))
+            .cloned();
+        if let Some(path) = path {
+            self.selected_track = Some(index);
+            if self.load_track(path.clone(), false, cx) {
+                self.engine.play_from_start();
+                self.snapshot = self.engine.snapshot();
+                self.toast(
+                    ToastKind::Info,
+                    format!("从头播放 · {}", file_stem(&path)),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn remove_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.selected_track.is_some_and(|selected| selected > index) {
+            self.selected_track = self.selected_track.map(|selected| selected - 1);
+        } else if self.selected_track == Some(index) {
+            self.selected_track = None;
+        }
+        let removed = {
+            let Some(playlist) = self.config.playlists.get_mut(self.config.current_playlist) else {
+                return;
+            };
+            if index >= playlist.files.len() {
+                return;
+            }
+            playlist.files.remove(index)
+        };
+        let was_loaded = self.loaded_path.as_deref() == Some(removed.as_str());
+        if was_loaded {
+            self.loaded_path = None;
+            self.selected_track = None;
+            let next = self
+                .config
+                .current_playlist()
+                .and_then(|playlist| {
+                    if playlist.files.is_empty() {
+                        None
+                    } else {
+                        Some(playlist.files[index.min(playlist.files.len() - 1)].clone())
+                    }
+                });
+            self.midi = None;
+            self.engine.unload();
+            self.snapshot = self.engine.snapshot();
+            self.last_completion_seq = self.snapshot.completion_seq;
+            self.ab_a = None;
+            self.ab_b = None;
+            self.config.last_file = None;
+            if let Some(next) = next.filter(|path| Path::new(path).is_file()) {
+                self.load_track(next, false, cx);
+            }
+        }
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Info,
+            format!("已从列表移除「{}」", file_stem(&removed)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn reorder_track(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let changed = self
+            .config
+            .playlists
+            .get_mut(self.config.current_playlist)
+            .is_some_and(|playlist| playlist.reorder(from, to));
+        if changed {
+            self.selected_track = self.current_loaded_position();
+            self.save_config_quiet(cx);
+            self.toast(ToastKind::Info, "曲目顺序已更新", cx);
+        }
+    }
+
+    fn remove_selected_track(&mut self, cx: &mut Context<Self>) {
+        match self.selected_track {
+            Some(index) => self.remove_track(index, cx),
+            None => self.toast(ToastKind::Info, "请先在列表中选中一首曲目", cx),
+        }
+    }
+
+    fn choose_playlist_from_picker(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = None;
+        self.switch_playlist(index, window, cx);
+    }
+
+    fn choose_keymap_from_picker(
+        &mut self,
+        source: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = None;
+        self.select_keymap(source, name, window, cx);
+    }
+
+    fn reset_keymap_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = builtin_name(KEYMAP_FF14_ID);
+        self.select_keymap(KEYMAP_FF14_ID, name, window, cx);
+    }
+
+    // ───────────────────────── 速度、定时、时间 ─────────────────────────
+
+    fn step_speed(&mut self, delta: f64, cx: &mut Context<Self>) {
+        let next = (((self.config.speed + delta) * 10.0).round() / 10.0).clamp(0.1, 100.0);
+        if (next - self.config.speed).abs() > 1e-9 {
+            self.config.speed = next;
+            self.engine.set_speed(next);
+            self.save_config_quiet(cx);
+            cx.notify();
+        }
+    }
+
+    fn reset_speed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.speed = 1.0;
+        self.engine.set_speed(1.0);
+        self.speed_slider.update(cx, |state, cx| {
+            state.set_value(1.0_f32, window, cx);
+        });
+        self.save_config_quiet(cx);
+        self.toast(ToastKind::Info, "播放速度已重置为 1.00×", cx);
+    }
+
+    fn cycle_play_mode(&mut self, cx: &mut Context<Self>) {
+        self.config.play_mode = self.config.play_mode.next();
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Info,
+            format!("播放模式 · {}", self.config.play_mode.label()),
+            cx,
+        );
+    }
+
+    fn toggle_decompose(&mut self, value: bool, cx: &mut Context<Self>) {
+        self.config.decompose = value;
+        self.apply_options(cx);
+        self.toast(
+            ToastKind::Info,
+            if value {
+                "已开启和弦分解：同窗音符将按音高依次弹出"
+            } else {
+                "已切回普通模式：和弦同时按下"
+            },
+            cx,
+        );
+    }
+
+    fn adjust_pitch_min(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = (self.config.pitch_min as i32 + delta).clamp(0, self.config.pitch_max as i32);
+        if next as u8 != self.config.pitch_min {
+            self.config.pitch_min = next as u8;
+            self.apply_options(cx);
+        }
+    }
+
+    fn adjust_pitch_max(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = (self.config.pitch_max as i32 + delta).clamp(self.config.pitch_min as i32, 127);
+        if next as u8 != self.config.pitch_max {
+            self.config.pitch_max = next as u8;
+            self.apply_options(cx);
+        }
+    }
+
+    fn sync_ntp(&mut self, cx: &mut Context<Self>) {
+        NtpClock::global().sync_in_background();
+        self.ntp = NtpClock::global().snapshot();
+        self.toast(ToastKind::Info, "正在与 NTP 服务器同步时间…", cx);
+    }
+
+    fn adjust_latency(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let next = (self.config.latency_comp_ms as i64 + delta).clamp(0, 60_000) as u64;
+        if next != self.config.latency_comp_ms {
+            self.config.latency_comp_ms = next;
+            self.save_config_quiet(cx);
+            cx.notify();
+        }
+    }
+
+    fn schedule_from_input(&mut self, cx: &mut Context<Self>) {
+        if self.midi.is_none() {
+            self.toast(ToastKind::Warning, "请先加载一首曲目，再设置定时播放", cx);
+            return;
+        }
+        let raw = self.schedule_input.read(cx).value().to_string();
+        let (target_ms, display) = match parse_schedule_input(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                self.toast(ToastKind::Error, error, cx);
+                return;
+            }
+        };
+        let effective = target_ms - self.config.latency_comp_ms as f64;
+        // 定时任务始终从曲首完整播放。
+        self.ab_a = None;
+        self.ab_b = None;
+        self.engine.set_loop_points(None, None);
+        if self.engine.schedule_play(effective) {
+            self.schedule_original_target_ms = Some(target_ms);
+            self.snapshot = self.engine.snapshot();
+            let ntp_hint = if NtpClock::global().is_synced() {
+                "NTP 校准时钟"
+            } else {
+                "系统时钟（NTP 尚未同步）"
+            };
+            self.toast(
+                if NtpClock::global().is_synced() {
+                    ToastKind::Success
+                } else {
+                    ToastKind::Warning
+                },
+                format!(
+                    "定时播放已设定：{display}（{ntp_hint}，提前 {} ms 触发）",
+                    self.config.latency_comp_ms
+                ),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn cancel_schedule(&mut self, cx: &mut Context<Self>) {
+        self.engine.cancel_schedule();
+        self.schedule_original_target_ms = None;
+        self.snapshot = self.engine.snapshot();
+        self.toast(ToastKind::Info, "定时播放已取消", cx);
+    }
+
+    fn restart_as_admin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if platform::relaunch_as_admin() {
+            self.toast(ToastKind::Info, "已请求管理员权限，正在重启…", cx);
+            window.remove_window();
+        } else {
+            self.toast(ToastKind::Error, "无法请求管理员权限，请手动以管理员身份运行", cx);
+        }
+    }
+
+    fn open_config_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self
+            .config_store
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let result = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+        if let Err(error) = result {
+            self.toast(ToastKind::Error, format!("无法打开配置目录：{error}"), cx);
+        }
+    }
+
+    // ───────────────────────── 钢琴卷帘 / AB 循环 ─────────────────────────
+
+    fn pointer_time(&self, position: Point<Pixels>) -> Option<f64> {
+        let bounds = self.roll_bounds?;
+        let midi = self.midi.as_ref()?;
+        let width = bounds.size.width.as_f32();
+        if width <= 1.0 || midi.length <= 0.0 {
+            return None;
+        }
+        let x = position.x.as_f32() - bounds.origin.x.as_f32();
+        let fraction = (x / width).clamp(0.0, 1.0);
+        Some(fraction as f64 * midi.length)
+    }
+
+    fn ab_pixel_distance(&self, point: AbPoint, position: Point<Pixels>) -> Option<f32> {
+        let bounds = self.roll_bounds?;
+        let duration = self.midi.as_ref()?.length.max(0.0001);
+        let time = match point {
+            AbPoint::A => self.ab_a?,
+            AbPoint::B => self.ab_b?,
+        };
+        let width = bounds.size.width.as_f32();
+        let marker_x = bounds.origin.x.as_f32() + (time / duration) as f32 * width;
+        Some((position.x.as_f32() - marker_x).abs())
+    }
+
+    fn on_roll_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(time) = self.pointer_time(event.position) else {
+            return;
+        };
+        if event.button == MouseButton::Left {
+            self.scrubbing = true;
+            self.scrub_resume = self.engine.snapshot().status == EngineStatus::Idle;
+            self.engine.seek(time);
+            self.snapshot = self.engine.snapshot();
+            cx.notify();
+        } else if event.button == MouseButton::Right {
+            match (self.ab_a, self.ab_b) {
+                (None, _) => {
+                    self.ab_a = Some(time);
+                    self.ab_b = None;
+                    self.ab_drag = None;
+                    self.engine.set_loop_points(None, None);
+                    self.toast(
+                        ToastKind::Info,
+                        format!("A 点：{} · 再次右键设置 B 点", format_time(time)),
+                        cx,
+                    );
+                }
+                (Some(a), None) => {
+                    let (a, b) = if time >= a { (a, time) } else { (time, a) };
+                    if b - a < 0.02 {
+                        self.toast(ToastKind::Warning, "AB 区间太短，请选择更远的位置", cx);
+                        return;
+                    }
+                    self.ab_a = Some(a);
+                    self.ab_b = Some(b);
+                    self.engine.set_loop_points(Some(a), Some(b));
+                    self.engine.seek(a);
+                    if self.engine.snapshot().status == EngineStatus::Idle {
+                        self.engine.play();
+                    }
+                    self.snapshot = self.engine.snapshot();
+                    self.toast(
+                        ToastKind::Success,
+                        format!("AB 循环已开启：{} → {}", format_time(a), format_time(b)),
+                        cx,
+                    );
+                }
+                (Some(_), Some(_)) => {
+                    let near_a = self.ab_pixel_distance(AbPoint::A, event.position).unwrap_or(999.0) <= 10.0;
+                    let near_b = self.ab_pixel_distance(AbPoint::B, event.position).unwrap_or(999.0) <= 10.0;
+                    if near_a {
+                        self.ab_drag = Some(AbPoint::A);
+                        cx.notify();
+                    } else if near_b {
+                        self.ab_drag = Some(AbPoint::B);
+                        cx.notify();
+                    } else {
+                        self.ab_a = None;
+                        self.ab_b = None;
+                        self.ab_drag = None;
+                        self.engine.set_loop_points(None, None);
+                        self.toast(ToastKind::Info, "已清除 AB 循环点", cx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_roll_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrubbing && event.pressed_button == Some(MouseButton::Left) {
+            if let Some(time) = self.pointer_time(event.position) {
+                self.engine.seek(time);
+                self.snapshot = self.engine.snapshot();
+                cx.notify();
+            }
+        } else if let Some(point) = self.ab_drag {
+            if event.pressed_button == Some(MouseButton::Right) {
+                if let Some(time) = self.pointer_time(event.position) {
+                    let duration = self.midi.as_ref().map(|midi| midi.length).unwrap_or(0.0);
+                    let gap = 0.05f64.min(duration / 2.0);
+                    match (point, self.ab_a, self.ab_b) {
+                        (AbPoint::A, Some(_), Some(b)) => {
+                            let a = time.clamp(0.0, (b - gap).max(0.0));
+                            self.ab_a = Some(a);
+                            self.engine.set_loop_points(Some(a), Some(b));
+                        }
+                        (AbPoint::B, Some(a), Some(_)) => {
+                            let b = time.clamp((a + gap).min(duration), duration);
+                            self.ab_b = Some(b);
+                            self.engine.set_loop_points(Some(a), Some(b));
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn on_roll_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left && self.scrubbing {
+            self.scrubbing = false;
+            if self.scrub_resume && self.midi.is_some() {
+                self.engine.play();
+            }
+            self.snapshot = self.engine.snapshot();
+            cx.notify();
+        } else if event.button == MouseButton::Right && self.ab_drag.is_some() {
+            self.ab_drag = None;
+            self.toast(
+                ToastKind::Info,
+                match (self.ab_a, self.ab_b) {
+                    (Some(a), Some(b)) => format!("AB 循环区域已调整：{} → {}", format_time(a), format_time(b)),
+                    _ => "AB 标记已调整".into(),
+                },
+                cx,
+            );
+        }
+    }
+}
+
+impl Drop for AppView {
+    fn drop(&mut self) {
+        self.hotkey.stop();
+        self.engine.shutdown();
+    }
+}
+
+// ───────────────────────── 纯逻辑辅助函数 ─────────────────────────
+
+fn load_configured_keymap(
+    store: &ConfigStore,
+    config: &AppConfig,
+) -> (KeyMap, String, String, Option<String>) {
+    let source = config.keymap_source.clone();
+    if let Some(map) = builtin_keymap(&source) {
+        return (
+            map,
+            source,
+            builtin_name(&config.keymap_source).to_owned(),
+            None,
+        );
+    }
+    let path = keymap_source_path(store, &source);
+    match KeyMap::load(&path) {
+        Ok((map, _)) => (map, source, config.keymap_name.clone(), None),
+        Err(error) => (
+            KeyMap::ff14(),
+            KEYMAP_FF14_ID.to_owned(),
+            builtin_name(KEYMAP_FF14_ID).to_owned(),
+            Some(format!("键位方案加载失败，已切回 FF14：{error}")),
+        ),
+    }
+}
+
+fn keymap_source_path(store: &ConfigStore, source: &str) -> PathBuf {
+    let path = Path::new(source);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let base = store
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join(path)
+    }
+}
+
+fn discover_custom_keymaps(store: &ConfigStore) -> Vec<(String, String)> {
+    let mut result = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&store.keymaps_dir) else {
+        return result;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_txt = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"));
+        if !is_txt {
+            continue;
+        }
+        let Some(filename) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        result.push((stem.to_owned(), format!("keymaps/{filename}")));
+    }
+    result.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    result
+}
+
+fn resolve_channel_windows(channels: &mut [ChannelConfig], windows: &[WindowInfo]) -> bool {
+    let mut changed = false;
+    for channel in channels {
+        let Some(target) = channel.window.as_mut() else {
+            continue;
+        };
+        let found = resolved_window(target, windows);
+        match found {
+            Some(window) => {
+                if target.hwnd != window.hwnd {
+                    target.hwnd = window.hwnd;
+                    changed = true;
+                }
+                if target.title != window.title {
+                    target.title = window.title;
+                    changed = true;
+                }
+                if target.pid != window.pid {
+                    target.pid = window.pid;
+                    changed = true;
+                }
+                if target.process != window.process {
+                    target.process = window.process;
+                    changed = true;
+                }
+            }
+            None => {
+                if target.hwnd != 0 {
+                    target.hwnd = 0;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn resolved_window(target: &WindowTarget, windows: &[WindowInfo]) -> Option<WindowInfo> {
+    if target.hwnd != 0 {
+        if let Some(found) = windows.iter().find(|window| {
+            window.hwnd == target.hwnd
+                && window.pid == target.pid
+                && (window.title == target.title || window.process.eq_ignore_ascii_case(&target.process))
+        }) {
+            return Some(found.clone());
+        }
+    }
+    platform::resolve_window_target(target, windows)
+}
+
+fn navigate_candidates(
+    mode: PlayMode,
+    count: usize,
+    current: Option<usize>,
+    direction: i32,
+) -> Vec<usize> {
+    if count == 0 {
+        return Vec::new();
+    }
+    match mode {
+        PlayMode::Random => {
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            let mut avoid = current;
+            while out.len() < count {
+                let mut index = random_index(count);
+                let mut guard = 0;
+                while (seen.contains(&index) || (out.is_empty() && count > 1 && Some(index) == avoid))
+                    && guard < count * 4
+                {
+                    index = (index + 1) % count;
+                    guard += 1;
+                }
+                if seen.contains(&index) {
+                    if let Some(free) = (0..count).find(|candidate| !seen.contains(candidate)) {
+                        index = free;
+                    } else {
+                        break;
+                    }
+                }
+                seen.insert(index);
+                out.push(index);
+                avoid = None;
+            }
+            out
+        }
+        PlayMode::ListLoop => {
+            let mut out = Vec::with_capacity(count);
+            let mut cursor = match (current, direction > 0) {
+                (Some(c), true) => (c + 1) % count,
+                (Some(c), false) => (c + count - 1) % count,
+                (None, true) => 0,
+                (None, false) => count - 1,
+            };
+            for _ in 0..count {
+                out.push(cursor);
+                cursor = if direction > 0 {
+                    (cursor + 1) % count
+                } else {
+                    (cursor + count - 1) % count
+                };
+            }
+            out
+        }
+        PlayMode::Single | PlayMode::SingleLoop | PlayMode::List => {
+            let mut out = Vec::new();
+            if direction > 0 {
+                let start = current.map(|c| c + 1).unwrap_or(0);
+                if start < count {
+                    out.extend(start..count);
+                }
+            } else {
+                let start = current.unwrap_or(0);
+                let first = if current.is_some() {
+                    start.saturating_sub(1)
+                } else {
+                    0
+                };
+                for index in (0..=first.min(count - 1)).rev() {
+                    out.push(index);
+                }
+            }
+            out
+        }
+    }
+}
+
+fn random_index(bound: usize) -> usize {
+    static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+    if bound <= 1 {
+        return 0;
+    }
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(1);
+    let mut x = STATE.load(Ordering::Relaxed) ^ time.rotate_left(17);
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    STATE.store(x, Ordering::Relaxed);
+    (x % bound as u64) as usize
+}
+
+fn unique_playlist_name(playlists: &[Playlist], base: &str) -> String {
+    if !playlists.iter().any(|playlist| playlist.name == base) {
+        return base.to_owned();
+    }
+    let mut counter = 2;
+    loop {
+        let candidate = format!("{base} ({counter})");
+        if !playlists.iter().any(|playlist| playlist.name == candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+fn sanitize_filename(input: &str) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.').trim();
+    if trimmed.is_empty() {
+        "keymap".into()
+    } else {
+        trimmed.chars().take(80).collect()
+    }
+}
+
+fn file_stem(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn short_error(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    text.lines().next().unwrap_or("未知错误").chars().take(160).collect()
+}
+
+fn default_schedule_time() -> String {
+    let now = Local::now() + chrono::Duration::minutes(3);
+    now.format("%H:%M:%S").to_string()
+}
+
+fn parse_local_datetime(date: NaiveDate, time: NaiveTime) -> Result<chrono::DateTime<Local>, String> {
+    match Local.from_local_datetime(&date.and_time(time)) {
+        LocalResult::Single(value) => Ok(value),
+        LocalResult::Ambiguous(value, _) => Ok(value),
+        LocalResult::None => Err("该本地时间不存在（夏令时切换），请换一个时间".into()),
+    }
+}
+
+fn parse_schedule_input(input: &str) -> Result<(f64, String), String> {
+    let parts: Vec<&str> = input.trim().split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return Err("时间格式应为 HH:MM:SS，例如 20:30:00".into());
+    }
+    let parsed: Result<Vec<u32>, _> = parts.iter().map(|part| part.trim().parse::<u32>()).collect();
+    let parsed = parsed.map_err(|_| "时间只能包含数字和冒号".to_string())?;
+    let (hour, minute, second) = if parsed.len() == 3 {
+        (parsed[0], parsed[1], parsed[2])
+    } else {
+        (0, parsed[0], parsed[1])
+    };
+    if hour >= 24 || minute >= 60 || second >= 60 {
+        return Err("时间超出范围：小时 0–23，分钟与秒 0–59".into());
+    }
+    let time = NaiveTime::from_hms_opt(hour, minute, second)
+        .ok_or_else(|| "无效时间".to_string())?;
+    let now_ms = NtpClock::global().now_unix_ms();
+    let now_local = Local
+        .timestamp_millis_opt(now_ms.round() as i64)
+        .single()
+        .unwrap_or_else(Local::now);
+    let mut date = now_local.date_naive();
+    let mut target = parse_local_datetime(date, time)?;
+    if target.timestamp_millis() as f64 <= now_ms {
+        date = date.succ_opt().ok_or_else(|| "日期超出范围".to_string())?;
+        target = parse_local_datetime(date, time)?;
+    }
+    Ok((
+        target.timestamp_millis() as f64,
+        target.format("%m月%d日 %H:%M:%S").to_string(),
+    ))
+}
+
+pub fn format_local_time(unix_ms: f64, format: &str) -> String {
+    Local
+        .timestamp_millis_opt(unix_ms.round() as i64)
+        .single()
+        .map(|datetime| datetime.format(format).to_string())
+        .unwrap_or_else(|| "--:--".into())
+}
+
+pub fn format_duration_ms(ms: f64) -> String {
+    let total_seconds = (ms.max(0.0) / 1000.0).ceil() as u64;
+    let hours = total_seconds / 3600;
+    let minutes = (total_seconds % 3600) / 60;
+    let seconds = total_seconds % 60;
+    if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Playlist, navigate_candidates, parse_schedule_input, unique_playlist_name};
+    use crate::core::config::PlayMode;
+    use crate::core::ntp::NtpClock;
+
+    #[test]
+    fn sequential_navigation_respects_mode_boundaries() {
+        assert_eq!(
+            navigate_candidates(PlayMode::List, 4, Some(0), 1),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            navigate_candidates(PlayMode::List, 4, Some(3), 1),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            navigate_candidates(PlayMode::ListLoop, 4, Some(3), 1),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            navigate_candidates(PlayMode::ListLoop, 4, Some(0), -1),
+            vec![3, 2, 1, 0]
+        );
+        assert_eq!(
+            navigate_candidates(PlayMode::Single, 4, Some(0), -1),
+            vec![0]
+        );
+    }
+
+    #[test]
+    fn random_candidates_cover_all_items_without_immediate_repeat() {
+        let list = navigate_candidates(PlayMode::Random, 6, Some(2), 1);
+        let mut sorted = list.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![0, 1, 2, 3, 4, 5]);
+        assert_ne!(list[0], 2);
+    }
+
+    #[test]
+    fn playlist_names_are_unique() {
+        let playlists = vec![
+            Playlist { name: "默认列表".into(), files: vec![] },
+            Playlist { name: "新列表".into(), files: vec![] },
+            Playlist { name: "新列表 (2)".into(), files: vec![] },
+        ];
+        assert_eq!(unique_playlist_name(&playlists, "新列表"), "新列表 (3)");
+        assert_eq!(unique_playlist_name(&playlists, "其他"), "其他");
+    }
+
+    #[test]
+    fn schedule_parser_accepts_hhmmss_and_rejects_garbage() {
+        assert_eq!(parse_schedule_input("99:99:99").unwrap_err().contains("超出范围"), true);
+        assert!(parse_schedule_input("25:00:00").is_err());
+        assert!(parse_schedule_input("not a time").is_err());
+        assert!(parse_schedule_input("12:00").is_ok());
+        let (target, _) = parse_schedule_input("23:59:59").unwrap();
+        assert!(target > NtpClock::global().now_unix_ms());
+    }
+}

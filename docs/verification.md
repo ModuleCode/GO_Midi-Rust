@@ -1,0 +1,351 @@
+# 构建与验证记录
+
+日期：2027-01-01（Asia/Shanghai）
+
+## 工具链
+
+- Rust：`rustc 1.101.0 (4fe83d837 2026-12-22)`，`cargo 1.101.0 (6b5fa479c 2026-12-16)`
+- 目标：`x86_64-pc-windows-msvc`
+- Visual Studio Build Tools 2022 `17.14.47`，MSVC `14.44.35207`
+- CMake `4.5.2`
+- GPUI Kit `1.2.0`（`Cargo.lock` 已锁定）
+
+## 单元测试
+
+命令：
+
+```powershell
+cargo test
+```
+
+结果：
+
+```text
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+```
+
+覆盖：MIDI Format 0/1、变速、SMPTE、running status、错误边界；键位解析/修饰键/两套内置预设/编码；智能移调、冲突消解、和弦分解；配置 Unicode 往返、播放列表导航与重命名约束；SNTP 包解析、校验及加权聚合；引擎加载、播放、暂停、跳转、配置热更新、自然结束、AB 循环、定时；定时时间解析会拒绝非法输入。
+
+## Release 构建
+
+命令：
+
+```powershell
+cargo build --release
+```
+
+结果：成功，首次 Release 构建耗时约 `4m 51s`；修复文件对话框闪退后的重新构建耗时 `1m 11s`；恢复原生标题栏后的重新构建耗时 `1m 07s`；改用 GPUI Kit 官方组件后的重新构建耗时 `1m 08s`；切换浅色中性主题后的重新构建耗时 `1m 08s`；紧凑布局后的重新构建耗时 `1m 11s`；按钮统一 Medium 后的重新构建耗时 `1m 08s`；修复选择器文字裁切后的重新构建耗时 `1m 09s`；改为默认 4 通道后的重新构建耗时 `2m 29s`；音轨改为 Combobox 后的重新构建耗时 `2m 19s`；按钮加 shadow_xs 后的重新构建耗时 `2m 13s`；通道改为默认 1 个 + 添加通道后的重新构建耗时 `2m 14s`；普通按钮改为 GPUI Kit Default 样式后的重新构建耗时 `2m 36s`；目标音域改为 NumberInput 后的重新构建耗时 `2m 12s`；倍速改为 NumberInput 后的重新构建耗时 `3m 01s`；AB 改回右键 + 箭头标记后的重新构建耗时 `2m 07s`；目标音域 NumberInput 收窄后的重新构建耗时 `2m 22s`；移除曲目行阴影后的重新构建耗时 `2m 16s`；通道摘要 + 配置弹层后的重新构建耗时 `2m 18s`；配置通道改为设置图标后的重新构建耗时 `2m 15s`；通道改为单行紧凑条后的重新构建耗时 `2m 34s`；通道标签中文 + 移调 NumberInput 后的重新构建耗时 `2m 23s`；双击曲目行播放后的重新构建耗时 `2m 24s`；修复弹层穿透后的重新构建耗时 `2m 25s`；换歌重置音轨后的重新构建耗时 `2m 44s`；双击强制从头播放后的重新构建耗时 `2m 26s`；目标音域设置组美化后的重新构建耗时 `3m 10s`；倍速/移调宽度与双向箭头微调后的重新构建耗时 `2m 38s`；倍速与目标音域统一设置卡片后的重新构建耗时 `2m 38s`；去除白色设置底板后的重新构建耗时 `2m 48s`；嵌入自定义应用图标后的重新构建耗时 `3m 18s`；播放列表改为图标 Combobox 后的重新构建耗时 `1m 21s`；播放列表 Combobox 加搜索栏后的重新构建耗时 `1m 18s`；通道目标窗口改为图标 Combobox 后的重新构建耗时 `1m 23s`。
+
+| 项目 | 值 |
+|---|---|
+| 构建时间 | 2027-01-01 20:13:52 |
+| 文件大小 | 16,856,576 字节 |
+| SHA-256 | `EF76A1AD1EAA76C9493D327C6CB9214EA3B0ED362BCB32C1E62891482DEAD8A6` |
+| 交付路径 | `dist/GO_MIDI-Rust.exe` |
+
+## 真实窗口冒烟验证
+
+发布版启动参数（自动化验证环境变量均已在 README 中说明）：
+
+```powershell
+$env:GO_MIDI_NO_ELEVATE = '1'
+$env:GO_MIDI_DISABLE_INPUT = '1'
+$env:GO_MIDI_CONFIG_DIR = '<测试目录>'
+dist\GO_MIDI-Rust.exe "dist\samples\星河练习曲.mid"
+```
+
+已验证：
+
+- 发布版窗口成功启动（`GO_MIDI! · Rust Studio`），示例曲目被载入并显示 `00:19 / BPM 96 / 4/4`。
+- 点击播放后，按钮变为「暂停」，曲目行出现「播放中」，进度条前进（见 [release-playing.png](release-playing.png)）。
+- 调试构建的交互冒烟测试中，打开「加载键位」选择器并点击「燕云十六声」后，`config.ini` 中写入 `Keymap=builtin:yys`、`PitchMin=48`、`PitchMax=83`，底部当前键位名变为「燕云十六声」。
+- 拖动 GPUI Kit 双滑块 AB 范围后，区间文字由「未启用」变为具体起止时间，「清除」按钮启用，引擎按该区间循环播放。
+- 界面统一使用 8px 圆角矩形控件与 14px 圆角卡片；状态指示圆点保留为圆形。
+- 自动化验证通过窗口消息点击的是本程序自己的窗口；关闭了实际按键注入，没有向任何游戏或其它窗口发送按键。
+
+## 文件对话框闪退回归验证
+
+问题原因：同步的 `rfd::FileDialog` 在 GPUI 的点击回调中打开 Windows 文件对话框，并启动嵌套消息循环；此时 GPUI 定时刷新任务再次借用 App，触发 `RefCell already borrowed`，Release 版 `panic = "abort"` 表现为点击「导入文件」即闪退。
+
+修复：`导入文件`、`保存键位`、以及键位选择器中的「从 TXT 文件导入」全部改用 `rfd::AsyncFileDialog`，文件对话框在独立线程创建，完成后通过 GPUI 任务回到界面更新状态；不再阻塞或重入界面事件循环。
+
+修复后验证：
+
+- Release 版点击「导入文件」后进程保持存活，系统中弹出「选择 MIDI 文件」对话框（1200×800），stderr 无报错。
+- 调试版点击「导入文件」「保存键位」以及键位选择器中的「从 TXT 文件导入」后，进程均保持存活，并分别弹出对应的系统文件对话框。
+- 自动化未在系统文件对话框中替你选择/保存文件；选择完成后的 MIDI 载入逻辑由 37 项单元测试与命令行载入测试覆盖。
+
+## 原生标题栏回归验证
+
+问题原因：此前窗口选项写成了 `titlebar: None`，导致 Windows 原生标题栏被移除，窗口无法拖动、最小化、最大化或通过标题栏关闭。
+
+修复：`WindowOptions.titlebar` 改为 `Some(TitlebarOptions { appears_transparent: false, .. })`，保留系统标题栏与可调整大小的边框。
+
+修复后验证（Release 版）：
+
+- 窗口样式为 `0x14CF0000`，包含 `WS_CAPTION` 与 `WS_THICKFRAME`，即原生标题栏、最小化/最大化/关闭按钮和可拖动缩放边框。
+- 使用 `PrintWindow` 截取的 `docs/preview.png` 中可见「GO_MIDI! · Rust Studio」标题栏及右上角窗口按钮。
+
+## GPUI Kit 组件化重构验证
+
+界面中不再包含自绘控件：`src/app/render.rs` 中已无 `canvas(...)`、`paint_quad`、`on_prepaint` 调用。
+
+- 播放控制、导入/导出、新建/重命名、通道启用与「自动」切换、窗口/音轨选择按钮、键位/重置、NTP、定时、管理员入口、选择器选项均使用 GPUI Kit `Button`。
+- 搜索框、重命名/新建输入框、定时输入框使用 GPUI Kit `Input`。
+- 播放进度与 AB 循环区间使用 GPUI Kit `Slider`（后者为双滑块范围值）；播放线程前进时通过 `SliderState::set_value` 同步进度，拖动时通过 `SliderEvent` 跳转。
+- 通道启用和自动移调通过 `Button::primary()` 表现选中状态；滑条颜色通过 `Theme.tokens.slider_bar / slider_thumb` 主题令牌配置，而不是逐像素绘制。
+- 调试版真实窗口验证：点击「播放」后时间与滑块前进、按钮显示暂停；拖动 AB 双滑块右侧手柄后，区间文字变为起止时间并启用「清除」按钮，引擎设置对应循环区间。
+- AB 交互由原来的进度条右键自绘标记改为 GPUI Kit 双滑块范围控件；README 与状态栏提示已同步更新。
+
+## 浅色中性主题验证
+
+- GPUI Kit 主题切换为 `ThemeMode::Light`；页面背景为近白灰色，卡片/输入框为白色，边框为浅灰，正文为深灰。
+- 移除了全部紫色主题：主按钮、启用状态按钮和滑块改为近黑/深灰；默认按钮为浅灰底深灰字；对话框与选择器面板为白底，遮罩为浅黑半透明。
+- 状态色仅保留低饱和提示：播放中用浅绿底深绿字、F12 占用用浅黄底深棕字、危险操作用浅红底深红字。
+- 在 Release 版真实窗口中验证：界面中未发现紫色残留，点击「播放」后按钮/进度滑块/「播放中」徽标显示正常；调试版截图验证了新建播放列表对话框的白底浅遮罩样式。
+- 当前预览图 `docs/preview.png`、`docs/release-playing.png` 均为浅色主题 Release 版实拍。
+
+## 紧凑布局验证
+
+- 默认窗口从 1280×840 收紧为 1080×720；最小窗口从 1120×720 调整为 1000×640。
+- 主区域间距、播放列表框、播放控制、进度行、AB 行、倍速行、通道卡片和底栏均压缩高度；通道卡片高度从 92px 降到 70px，并将「自动」按钮移到第一行与「通道 N」并排，为窗口/音轨按钮留出足够宽度。
+- 配置格式升级到 v3：旧 FormatVersion=2 配置中的 1280×840 窗口值会迁移为 1080×720，其它用户设置保留；新配置默认使用紧凑尺寸。
+- 截图验证：默认 1080×720 的 `PrintWindow` 输出为 1642×1136（含原生标题栏与边框），8 个通道与底栏完整可见；1000×640 最小尺寸截图输出 1522×1016，所有控件仍完整显示。
+- 兼容性验证：用 `FormatVersion=2, WindowWidth=1280, WindowHeight=840` 的旧配置启动，窗口实际以 1080×720 打开。
+
+## 按钮 Medium 尺寸验证
+
+- 界面中全部 36 处 `Button` 尺寸（含图标按钮、对话框按钮、选择器行按钮）统一改为 `with_size(Size::Medium)`，即 GPUI Kit 默认的中号 32px 高。
+- 字号与内边距由 GPUI Kit 的 `Button` 组件按 Medium 尺寸统一处理，不再逐个手调。
+- 相应把顶部操作行、播放控制、AB 行、倍速行、通道卡片的行高调到 32px，通道卡片高度调到 84px，底栏/状态栏高度调到 32px，避免中号按钮被裁切。
+- 截图验证：默认 1080×720 下中号按钮完整显示，8 通道和底栏正常；最小 1000×640 下所有控件仍完整可见，自动换行/裁切未出现。
+
+## 选择器文字裁切修复
+
+问题原因：选择器选项行改成 GPUI Kit `Button` 后，使用 Medium 默认高度 32px；但每个选项包含标题与副标题两行文字，超出按钮内容区后被 `overflow_hidden` 裁切，窗口选择器里只剩文字上半部分。
+
+修复：为窗口「未选择」、窗口列表、音轨「全部音轨」、音轨列表、播放列表、键位方案、导入 TXT 共 7 类选项按钮显式设置 `.h(px(58.))`，保留 `p_3()` 内边距，标题和副标题两行都有足够高度。
+
+验证：调试版与 Release 版真实窗口打开「选择目标窗口」后，所有窗口选项的标题、进程名和 PID 均完整显示；搜索框、选中高亮、勾选图标和「取消」按钮正常（Release 截图见 [preview-window-picker.png](preview-window-picker.png)）。其余选择器共用同一行高设定并已编译通过。
+
+## 四通道布局验证（历史）
+
+- `CHANNEL_COUNT` 从 8 调整为 4；配置默认通道、规划器、播放引擎和界面共用该常量，因此默认只有 4 个通道参与规划/演奏，不会出现隐藏通道仍在发声的问题。
+- 首屏通道区从 4 列 × 2 行改为 4 列 × 1 行；默认仍只启用通道 1，其余 3 个通道为禁用状态。
+- 默认窗口高度进一步从 720 收紧到 **660**，最小窗口从 1000×640 调整为 **1000×600**；配置格式升级到 v4，旧配置的默认窗口尺寸会迁移到新的 1080×660，旧配置中第 5–8 通道在读入时截断，其余设置保留。
+- 截图验证：默认窗口 `PrintWindow` 输出为 1642×1046（含原生标题栏与边框），4 个通道一行显示，列表、AB 控件、底栏与状态栏完整可见。
+- 单元测试（含默认通道数断言）共 37 项全部通过。
+
+## 音轨选择改为 Combobox
+
+- 移除了通道卡片音轨按钮打开居中二级选择器的路径；每个通道改为一个 GPUI Kit `ComboboxState<SearchableVec<String>>` 实体，并直接渲染 `Combobox` 触发器。
+- Combobox 选项固定第一项「全部音轨」，其后按当前 MIDI 列出 `音轨号 · 名称（音符数）`；MIDI 载入/卸载后由轮询任务刷新选项，程序性选择变化不会触发反馈循环。
+- 选中某个选项后通过 `ComboboxEvent::Change` 调用既有 `choose_track`，更新通道配置、重新应用规划并写入 `Track=1` 等配置值。
+- 真实窗口验证（调试版与 Release 均验证）：点击通道 1 音轨下拉后，列表锚定在触发器下方直接展开，不再出现居中遮罩菜单（见 [preview-track-combobox.png](preview-track-combobox.png)）；选择「02 · 主旋律」后下拉关闭，触发器显示所选音轨，状态栏提示「通道 1 已选择音轨 2」，配置文件写入 `Track=1`。
+- 其余 3 个通道使用相同的 Combobox 结构；未选择时为「全部音轨」。
+
+## 按钮阴影
+
+- 所有 GPUI Kit `Button` 构建链统一追加 `.shadow_xs()`：包括主操作按钮、图标按钮、通道按钮、Combobox 外部的选择/操作按钮、对话框按钮、状态栏按钮与选择器行按钮；`round_button` 辅助函数同样适用。
+- 阴影使用 GPUI Kit / GPUI 的主题化阴影样式（`shadow_xs`），不是 canvas 自绘或额外叠加图形。浅色主题下呈现为按钮下方非常轻的投影，不改变按钮圆角、Medium 尺寸与文字样式。
+- 调试版截图验证：播放控制、导入/新建/删除、通道卡片按钮与底栏按钮均出现一致的轻阴影；界面布局与文字未受阴影影响。
+- 该改动只涉及渲染样式，37 项单元测试全部通过。
+
+## 通道默认 1 个 + 右侧「添加通道」（历史）
+
+- 通道最大容量 `CHANNEL_COUNT` 恢复为原版的 **8**；新增持久化字段 `ChannelCount`，默认值为 **1**，只显示通道 1，其余隐藏通道被强制禁用并静音。
+- 通道区采用 4 列等宽槽位：默认显示 1 个通道卡片，其右侧紧邻 GPUI Kit 中号的「添加通道」按钮（带 Plus 图标和 `shadow_xs`）；每点击一次 `add_channel` 让 `channel_count + 1`，新增通道默认未启用，按钮依次右移，一行满 4 个后换到下一行，达到 8 个后不再显示添加按钮。
+- 送入播放引擎的通道使用 `effective_channels()`：只启用当前可见范围内的通道，避免只隐藏界面但后台仍演奏。通道数量与新增通道的状态通过 `config.ini` 的 `ChannelCount` 持久化。
+- 真实窗口调试验证：初始配置 `ChannelCount=1`，仅显示通道 1，右侧「添加通道」按钮（见 [preview-channel-add.png](preview-channel-add.png)）；连续点击后分别变为 2、3、4 个通道，右侧按钮跟随移动，第 5 个槽位换行；`config.ini` 写入 `ChannelCount=4`，新增通道 2–4 的 `Enabled=0`，状态栏提示「已添加通道 4」。Release 版也验证了默认 1 个通道与点击后 `ChannelCount=2`。
+- 37 项单元测试全部通过（默认通道数断言更新为 8 个配置槽位且 `channel_count == 1`）。
+
+## GPUI Kit Default 按钮样式
+
+- 参考 GPUI Component 的默认按钮示例，普通按钮改为白底、浅灰细边框、深灰文字、圆角矩形与轻阴影。
+- 原因修正：GPUI Kit 的 `Default` 按钮边框取自 `theme.colors.input`；此前把 `input` 设成白色导致边框不可见，按钮只剩浅灰填充。现在按组件语义把 `theme.colors.input` 设为浅灰边框色，并把 `button` 设为白色、`button_hover` 设为浅灰、`button_active` 保持更浅的灰。没有对按钮逐个手写颜色。
+- 主操作按钮（播放、已启用通道/自动移调、定时确认、对话框确认）继续使用 GPUI Kit 的 `Primary` 黑底白字样式；危险操作保持 Danger 样式。
+- 真实窗口截图验证：导入、新建/删除、上一曲/下一曲、模式、单音、添加通道、键位、NTP、定时等默认按钮呈现白底细边框轻阴影，和组件库默认示例一致；搜索输入框也恢复了可见的浅灰边框。
+
+## 目标音域改为 GPUI Kit NumberInput
+
+- 「目标音域」原来的两组自建减/数值/加控件改为两个 GPUI Kit `NumberInput` 组件，分别绑定 `pitch_min_input` 与 `pitch_max_input`（`InputState` 配置 `min/max/step=1.0`）。
+- 样式参照 GPUI Component 的自定义 NumberInput 示例：`.with_size(Size::Medium)`、`.appearance(false)`，外层使用浅灰圆角背景（`SURFACE_3` + 8px 圆角），组件自带的减号/加号按钮位于两端、数值居中。
+- 输入与步进事件（`InputEvent::Change`）会更新 `config.pitch_min/max`、调用引擎 `set_options` 并写入 `config.ini`；最小值上限随最大值收紧，最大值下限随最小值收紧，始终保持 `min ≤ max`。按 Enter 会把越界文本规范回当前配置值。
+- 切换 FF14 / 燕云十六声键位预设时调用 `sync_pitch_inputs` 把新音域（48–84 / 48–83）写回两个 NumberInput，并同步其输入边界。
+- 调试版与 Release 版真实窗口验证：默认显示浅灰条 `− 48 +` 与 `− 84 +`；点击最小值加号后显示并保存为 49（`PitchMin=49`、`PitchMax=84`）；37 项单元测试通过。
+
+## 倍速改为 GPUI Kit NumberInput
+
+- 「倍速」原来的减/数值按钮/加三段控件改为一个 GPUI Kit `NumberInput`，绑定新的 `speed_input`（`InputState` 范围 0.1–100.0、step 0.1、默认值按一位小数显示）。
+- 与目标音域相同的样式：`with_size(Size::Medium)`、`.appearance(false)`、浅灰圆角背景（`SURFACE_3` + 8px 圆角），组件内建减号/居中数值/加号。
+- `InputEvent::Change` 时把输入值四舍五入到 0.1 并夹取到 0.1–100.0，更新 `config.speed`、调用 `engine.set_speed` 并写入配置；Enter 会把显示格式规范为一位小数。原有点击数值复位到 1.0 的按钮被 NumberInput 取代（可直接输入 1.0）。
+- 调试版与 Release 版真实窗口验证：默认显示倍速条 `− 1.0 +`（上方旧控件已移除）；点击加号后显示 1.1，`config.ini` 写入 `Speed=1.1`，与播放引擎速度同步。
+
+## AB 循环恢复为右键 + 箭头标记
+
+- 删除了进度条下方独立的「AB 循环」行、双滑块 `ab_slider` 界面与「清除」按钮；原 AB 双滑块渲染函数已移除。
+- 进度条仍使用 GPUI Kit `Slider` 负责左键拖动与进度显示；外层进度区域注册右键事件（`on_mouse_down/on_mouse_move/on_mouse_up` 的 Right 分支）复用原有 `on_roll_mouse_*` 逻辑：
+  1. 第一次右键设置 A，红色 ▼ 箭头标记在进度条上方；
+  2. 第二次右键设置 B，自动按时间先后排序，两个箭头之间显示浅黄色循环区域，并立即从 A 点开始循环播放；
+  3. 已有 A/B 时右键按住 A/B 箭头附近可拖动调整；
+  4. 第三次在远离箭头处右键清除循环点。
+- 箭头使用绝对定位的红色/绿色 ▼ 字符与浅黄色区间覆盖层表示，不改变进度 Slider 的组件本身。
+- 真实窗口验证（调试版与 Release 版）：右键约 00:04 和 00:09 两处后，进度条上方出现红色 ▼（A）与绿色 ▼（B），中间显示浅黄色区域，播放从约 00:04 循环到 00:09，状态栏提示「AB 循环已开启: 00:04 → 00:09」；随后在远处第三次右键，箭头与高亮消失，状态栏提示「已清除 AB 循环点」。
+- 37 项单元测试全部通过。
+
+## 目标音域 NumberInput 宽度收紧
+
+- 目标音域的最小/最大 `NumberInput` 外层宽度从 132px 缩小为 **100px**；倍速 NumberInput 保持 132px。
+- 100px 内仍保留组件自带 32px 宽的减号/加号按钮和居中的数字输入区；用 `PitchMin=124`、`PitchMax=126` 的三位数配置在真实窗口验证，两个 NumberInput 的 `− 124 +` 与 `− 126 +` 均完整显示，没有文字裁切或控件溢出。
+- 37 项单元测试通过。
+
+## 曲目列表行阴影移除
+
+- 移除了曲目行文字选择按钮（`track-select`）上的 `.shadow_xs()`；该按钮现为纯 `ghost` 样式，不再在歌曲标题/路径区域产生浅灰背景阴影框。
+- 普通按钮、图标按钮、对话框与选择器的 `shadow_xs` 不受影响。
+- 真实窗口调试截图确认：曲目行只保留整行的选中底色与细边框，文字区域不再出现额外的阴影矩形。
+- 37 项单元测试全部通过。
+
+## 通道映射摘要 + 配置弹层布局（历史）
+
+- 主界面移除了全部通道卡片行和「添加通道」按钮，改为一行 `render_channels_summary`：
+  - 左侧标签「通道映射:」；
+  - 仅列出 `enabled == true` 的通道，每个显示为 GPUI Kit 默认样式摘要按钮，例如「Ch1 前台窗口 · 全部音轨」「Ch2 前台窗口 · 全部音轨」（窗口名和音轨名来自通道配置，过长会截断）；
+  - 右侧是带 Plus 图标的「配置通道 (N)」按钮，`N = CHANNEL_COUNT - 已启用数量`。
+- 点击任意摘要按钮或「配置通道 (N)」打开 `render_channel_config_overlay` 弹层：720×520 的白色卡片、浅色遮罩，内部 2 列 × 4 行展示全部 8 个通道的 `render_channel_card`（启用、自动、窗口、移调、音轨 Combobox）；顶部有说明与关闭按钮，底部显示已启用数量。
+- 移除了旧的 `channel_count` 配置字段与“隐藏通道强制静音”逻辑；通道完全按 `enabled` 状态生效，因此可在弹层中启用/停用任意 8 个通道，主界面摘要与引擎配置即时同步，禁用通道不会发声。
+- 真实窗口调试验证：默认摘要显示「Ch1 前台窗口 · 全部音轨」+「配置通道 (7)」；打开弹层可见 8 个通道卡片；在弹层启用通道 2 后配置写入 `Enabled=1`；重启后摘要显示 Ch1、Ch2 两个按钮及「配置通道 (6)」。
+- 37 项单元测试全部通过。
+
+## 配置通道按钮改为设置图标（历史）
+
+- 主界面摘要条右侧的「+ 配置通道 (N)」文字按钮替换为仅图标按钮：GPUI Kit `Button`（Medium、Default 样式、`shadow_xs`）+ `IconName::Settings`，不显示文字或未启用数量。
+- 保留无障碍与提示：`accessibility_label("配置通道")`；鼠标停留 tooltip 显示「配置通道（N 个未启用）」；点击仍调用 `open_channel_config` 打开原来的通道配置弹层，功能不变。
+- 调试版真实窗口验证：摘要显示为「通道映射: [Ch1 前台窗口 · 全部音轨] [齿轮图标按钮]」，点击齿轮按钮正常打开 8 通道配置弹层；文字按钮完全移除。
+- 37 项单元测试通过。
+
+## 通道改为主界面单行紧凑条
+
+- 移除了通道映射摘要行、齿轮设置按钮和 `render_channel_config_overlay` 二级配置弹层；主界面直接显示全部 8 个通道。
+- 新布局为 **2 列 × 4 行**，每个通道压成一个 **36px 高的单行紧凑条**，顺序为：`ChN`（启用/停用 Button）→`自动`（自动移调 Button）→窗口选择 Button（flex 填充）→`− 数值 +` 手动移调→音轨 Combobox（108px 宽）。
+- 原 2 列宽度在 1080 窗口下每列约 520px，能完整容纳所有控件及文字；若强行 4 列单行，每列仅约 250px，无法同时保留 Medium 按钮与可读的文字/Select，因此采用 2 列 × 4 行。8 条总高 168px，相比此前两行卡片布局的 8×84px 明显更紧凑。
+- 通道启用状态仍由 `config.channels[i].enabled` 决定；点击 `ChN` 切换并立即同步引擎和配置，删除 `channel_count` 字段后不再存在隐藏通道逻辑。
+- 音轨 Combobox 原位下拉、窗口选择器、移调按钮与自动移调按钮逻辑保持不变。
+- 调试版真实窗口截图验证：默认配置下 8 个单行通道条全部显示，Ch1 为启用状态；界面无二级通道配置菜单。
+- 37 项单元测试全部通过。
+
+## 通道条标签、自动按钮与移调 NumberInput
+
+- 通道启用按钮文字由 `ChN` 改为中文 `通道N`（通道1–通道8）。
+- 从每个通道条中移除了「自动」按钮（`auto_button` 及其 child 代码删除）；`AutoTranspose` 配置字段仍保留，默认 `1`，可以在 `config.ini` 中手动设置；槽位空间释放给移调控件和窗口选择。
+- 手动移调由原来的自建 [−][数值][+] 三段控件改成 GPUI Kit `NumberInput`，绑定 8 个新的 `transpose_inputs`（每个为 `Entity<InputState>`，min=-24、max=24、step=1、默认值来自对应通道的 `transpose`）。
+- 样式与倍速/目标音域一致：`with_size(Size::Medium)`、`.appearance(false)`、`SURFACE_3` 浅灰底、8px 圆角，宽 104px；内建减号/加号按钮与居中数值。
+- 输入/步进事件（`InputEvent::Change`）会解析并夹取到 −24…+24，写回 `config.channels[i].transpose`，调用 `apply_channels` 重新规划并保存；按 Enter 会把越界或非规范文本还原为当前配置值。
+- 调试版真实窗口验证：通道条显示「通道1」…「通道8」，无任何「自动」按钮；通道 1 的移调为灰底圆角 NumberInput `− 0 +`，点击加号后配置文件写入 `Transpose=1`，其他通道控制正常。
+- 37 项单元测试全部通过。
+
+## 双击曲目行开始播放
+
+- 曲目行选择按钮（`track-select`）的 `on_click` 读取 GPUI `ClickEvent::click_count()`：单击（count=1）调用原有 `click_track_row` 只载入/选中；双击（count≥2）调用 `play_track_row`，确保该曲目已载入后从头执行 `engine.play()` 并显示「正在播放」提示。
+- 行内 `▶` 按钮、左侧拖拽把手、删除按钮与拖拽排序逻辑不变；双击区域是曲目标题/路径所在的行选择按钮。
+- 调试版与 Release 版真实窗口验证：通过两次连续窗口点击模拟双击；随后曲目行徽标变为「播放中」、播放控制按钮变为「暂停」，进度条与时间前进到 00:03，状态栏显示「正在播放 · 星河练习曲」。
+- 37 项单元测试通过。
+
+## 弹层遮罩拦截指针事件
+
+- 问题：播放列表、窗口、键位选择器和文本对话框的全屏遮罩只是绝对定位布局元素，没有可拦截鼠标的 hitbox；弹层打开后，鼠标仍能作用到被遮住的背景控件（悬停/点击/滚轮）。
+- 修复：为两类自定义弹层（`render_picker_overlay` 与 `render_dialog_overlay`）的遮罩根节点分别添加唯一 id（`picker-backdrop` / `dialog-backdrop`）并调用 GPUI 的 `.occlude()`，遮罩覆盖全窗口后阻止鼠标命中落到背后的元素；弹层内部按钮与列表仍可正常交互。
+- 真实窗口验证：打开「切换播放列表」弹层后，在没有点击弹层内控件的情况下，尝试点击背景中被遮住的倍速 `+` 按钮；倍速配置保持 `Speed=1` 不变，弹层仍然保持打开。弹层右上角关闭按钮仍可正常点击关闭。
+- 37 项单元测试全部通过。
+
+## 换歌时重置所有通道音轨为「全部音轨」
+
+- 在 `load_track` 真正加载另一首曲目的分支中，遍历全部 8 个 `config.channels`，对 `channel.track` 执行 `take()`：只要任一通道原来是 `Some(track_index)`，就变为 `None`（全部音轨），标记 `channels_changed` 并调用 `engine.set_channels` 重新规划；后续无条件 `save_config` 写回 `Track=-1`。
+- 现有 `sync_track_combos` 在下一轮轮询中把 8 个音轨 Combobox 的选中值同步为「全部音轨」，因此界面、引擎与配置三处一致；同时保留原有的曲目其他设置（启用状态、窗口、移调、自动移调）。
+- 同一首曲目重复双击/播放时，`load_track` 的早返回分支保持当前音轨选择，不会误重置；只有真正换歌才重置。
+- 调试版真实窗口验证：测试配置预先设定通道 1 `Track=1`、播放列表两首歌曲且无已载入曲目；双击载入《星河练习曲》后，状态变为「播放中」，通道 1 音轨 Combobox 显示「全部音轨」，`config.ini` 中的 `Track` 从 `1` 重置为 `-1`（其余 7 个通道保持 `-1`）。
+- 37 项单元测试通过。
+
+## 双击曲目强制从头播放
+
+- 双击分支由调用 `play_track_row` 改为调用新的 `restart_track_row`；新增 `Engine::play_from_start()`：在加锁状态中清空 schedule、将 `current_time` 置 0、设置 `seek_requested` 与 `release_pending`、状态设为 Playing 并唤醒播放线程。
+- 与旧流程的区别：原先同一首暂停后双击会在 `Engine::play()` 的 Paused 分支从当前位置继续，或 Idle 时可能先跳到 AB 的 A 点；现在 `play_from_start` 不经过该判断，无条件从 0 开始。不会清除 AB 点，播放经过 B 点后仍按原区间循环。
+- 双击仍会经过 `restart_track_row` 的 `load_track`：若曲目未载入则加载（并遵循换歌重置音轨），然后强制归零并播放；同一首重复双击也始终回到 00:00。单击行仍只载入不播放；行内 `▶` 按钮与主播放/暂停按钮的行为不变（保留普通播放/继续逻辑）。
+- 调试版真实窗口验证：双击曲目播放约 3 秒后（进度约 00:03、状态播放中），再次双击同一条目；截图显示进度回到 00:01（随后继续前进），状态仍为「播放中」，状态栏提示「从头播放 · 星河练习曲」。
+- 37 项单元测试通过。
+
+## 目标音域设置组美化
+
+- 将「目标音域」从散落在行内的「标签 + 两个 NumberInput + 破折号」改成一个整体控制组：外层是带 `SURFACE` 白底、`BORDER` 细边框、`shadow_xs` 轻阴影的圆角矩形（8px 圆角，高 34px，左右内边距 12/8px）。
+- 组内从左到右为：半粗体「目标音域」标签、最小值 `NumberInput`（100px）、`IconName::ArrowRight` 箭头（以箭头代替原来的破折号表达音域范围）、最大值 `NumberInput`（100px）。两个 NumberInput 仍是中等尺寸、无边框外观加浅灰圆角背景。
+- 仍保留原有输入范围校验、min ≤ max、配置保存与 NumberInput 步进能力；倍速 NumberInput 不在此组内，保持原样。
+- 调试版真实窗口截图验证：设定组显示为统一的白底细边框卡片，标签、两个浅灰 NumberInput 与箭头排列居中，与周围控件间距协调，无挤压或裁切。
+- 37 项单元测试通过。
+
+## 倍速宽度、双向箭头与通道移调宽度微调
+
+- 倍速 NumberInput 外层宽度从 132px 收窄为 **108px**；实测最大显示值 `100.0` 可在含两个步进按钮的灰底圆角条内完整显示。
+- 目标音域设置组中间的单向箭头 `IconName::ArrowRight` 替换为文本 **`↔`**（双向箭头），颜色 `FAINT`，保持相同间距和居中排布。
+- 通道移调 NumberInput 外层宽度从 104px 收窄为 **96px**。尝试 88px 时 `-24` 的末位会被裁切，因此最终选用 96px；用 `Transpose=-24` 配置在真实窗口验证时，`− -24 +` 的三位数值完整可读。
+- 改动只涉及尺寸与箭头符号，不改变倍速/音域的输入逻辑或通道移调的 −24…+24 配置同步。
+- 37 项单元测试通过。
+
+## 倍速与目标音域使用统一设置卡片
+
+- 倍速控件从「裸标签 + NumberInput」改成与目标音域同一套设置卡片：`h_flex` 高 34px，白底 `SURFACE`、1px `BORDER` 边框、`shadow_xs` 轻阴影、8px 圆角、左侧 12px/右侧 8px 内边距。
+- 速标签使用与目标音域完全相同的字体：`text_size 11`、`FontWeight::SEMIBOLD`、`TEXT_SOFT`；组内 NumberInput 保持 108px 宽和浅灰 `SURFACE_3` 圆角背景。
+- 移除了两张卡片之间原来的竖分隔线，改用一个 4px 空白间隔 + 原有 8px gap，形成一对整齐的设置卡片。
+- 调试版真实窗口截图验证：倍速、目标音域两张白底细边框轻阴影卡片并排，标签字形/颜色/位置一致；布局无裁切，原有输入逻辑不变。
+- 37 项单元测试通过。
+
+## 去除倍速与目标音域的白色底板
+
+- 从 `render_speed_pitch_row` 的两组控件中移除了组级 `pl_3`/`pr_2` 内边距、`rounded(px(CONTROL_RADIUS))`、`bg(col(SURFACE))`、`border_1`/`border_color(BORDER)`、`shadow_xs` 共 14 行样式（2 组 × 7）。
+- 保留 `h_flex` 对齐、34px 行高、8px 间距、4px 组间间隔、11px 半粗体 `TEXT_SOFT` 标签、108px 倍速 NumberInput、两个 100px 音域 NumberInput 及其浅灰圆角背景与 `↔` 双向箭头。
+- 调试版真实窗口截图验证：倍速与目标音域两组控件直接位于页面浅色底上，不再显示白色背景板、边框或投影；组内控件排布不变，无裁切或错位。
+- 37 项单元测试通过。
+
+## 应用图标改为用户提供的音符声波图
+
+- 从用户附件的 1536×1536 JPEG 中裁出深蓝圆角方形（中心裁剪 1216×1216），用亮度阈值生成图标区域、对角落背景做 flood-fill 后转成透明 alpha，保留内部白色音符与青绿色声波并去除外围白底与投影。
+- 生成 `app.ico`：包含 16×16、24×24、32×32、48×48、64×64、128×128、256×256 七个 RGBA 尺寸；同时生成 `assets/app-icon-256.png` 作为预览资源。
+- 新增 `build.rs`（`embed-resource = "3.0"` build-dependency）与 `app.rc`（`1 ICON "app.ico"`），将图标资源以 ID 1 编译进可执行文件；GPUI Windows 平台加载模块资源 ID 1 作为窗口类图标，因此标题栏与任务栏使用新图标。
+- 调试版与 Release 版真实窗口截图验证：标题栏左上角已从默认方块图标变为新的深蓝圆角音符声波图标；从 Release exe 用 `ExtractAssociatedIcon` 提取出的 32×32 图标同样是该音符声波图。
+- 37 项单元测试通过。
+
+## 播放列表改为带图标的 Combobox
+
+- 移除顶部原来打开「切换播放列表」弹窗的宽 `Button`，改为 GPUI Kit `Combobox` 原位下拉，状态为 `Entity<ComboboxState<SearchableVec<PlaylistComboItem>>>`。
+- 新增 `PlaylistComboItem`（实现 `SearchableListItem`）：每项包含 `usize` 列表索引、列表名称、曲目数量；下拉行显示 `IconName::Folder` 15px 图标 + 列表名 + 右侧「N 首」，选中项仍由组件自动显示对勾。
+- 触发条用 `render_trigger` 自定义：显示 `IconName::FolderOpen` 图标 + 当前列表名 + 曲目数量；保留组件自身右侧的下拉箭头、焦点描边与点击展开逻辑。菜单宽 380px、最大高 260px。
+- `playlist_combo` 订阅 `ComboboxEvent<SearchableVec<PlaylistComboItem>>::Change`：通过 `cx.subscribe_in` 取到 `Window`，选择有效且不同的列表索引后调用既有 `switch_playlist`（保存配置、清空搜索、更新选中项）并同步 Combobox 选中值。
+- `sync_playlist_combo` 在启动初始化和 33ms 轮询中同步：当列表名称/数量快照变化时 `set_items`，当前列表索引变化时 `set_selected_values`；新建、删除、重命名和导入曲目后下拉列表也会更新。原 `PickerKind::Playlist` 弹窗分支保留为未使用代码，界面不再可触发。
+- 调试版真实窗口验证：初始触发条显示文件夹图标「默认列表 · 1 首」；点击后原位展开下拉，行内均有文件夹图标、列表名与数量、当前项对勾；测试配置加入第二个「备用列表」后选择它，`config.ini` 的 `CurrentIndex` 从 0 变为 1，触发条与曲目列表都切换到备用列表。
+- 37 项单元测试通过。
+
+## 播放列表 Combobox 增加搜索栏
+
+- 创建 `playlist_combo` 时链式调用 `ComboboxState::searchable(true)`；渲染时设置 `search_placeholder("搜索播放列表…")`。GPUI Kit 会在下拉面板顶部渲染带搜索图标的输入框、清空按钮，并自动聚焦。
+- 搜索使用 `PlaylistComboItem` 的默认 `SearchableListItem::matches`（对 `title()` 做大小写不敏感的子串匹配），过滤时保留每行的文件夹图标、列表名、曲目数量与勾选状态。
+- 调试版真实窗口验证：展开播放列表下拉后顶部出现「搜索播放列表…」搜索栏；输入「备用」后只显示「备用列表」一行（完整显示文件夹图标与数量），搜索框内显示查询文本 `备用` 与清除按钮；原有的 Combobox 选择逻辑未改变。
+- 37 项单元测试通过。
+
+## 通道目标窗口改为带图标与搜索栏的 Combobox
+
+- 为 8 个通道各新增一个可搜索的 GPUI Kit `Combobox`（`window_combos` 状态类型为 `Vec<Entity<ComboboxState<SearchableVec<WindowComboItem>>>>`，创建时 `.searchable(true)`），替换原先点击打开弹层的窗口选择 `Button`。
+- 新增 `WindowComboItem`（实现 `SearchableListItem`，Value 为 String key）：
+  - 首项固定为「未选择」，副标题「前台窗口（SendInput）」，`IconName::Globe`；
+  - 枚举窗口项：`IconName::Frame` 图标 + 窗口标题（空标题回退到进程名）+ 第二行 `process · PID n`；
+  - 已绑定但当前枚举不到窗口时，额外提供 `title（等待恢复）` 的 pending 项（同样带 Frame 图标与进程信息）。
+  - 自定义 `matches()` 同时匹配标题、进程名和 PID。
+- 触发条通过 `render_trigger` 自定义：显示当前项的图标 + 标题，由组件负责尾部下拉箭头、焦点描边和搜索栏；菜单宽 420px、最大高 300px，并启用 `variable_item_height(true)` 以容纳两行窗口信息。
+- 选择事件 `ComboboxEvent::Change` 解析 key：`none` 调用 `choose_window(index, None)` 恢复前台窗口；找到当前窗口枚举中的 `WindowInfo` 后调用既有 `choose_window(index, Some(&window))`，继续沿用 `apply_channels` 的引擎同步/配置保存以及原有的窗口自动重连。
+- `sync_window_combos` 在启动与 33ms 轮询中对比快照：窗口列表/进程信息/等待恢复状态变化时刷新 8 个 ComboBox 的选项；`resolved_window` 或 pending key 变化时同步选中项。启动、窗口每 3 秒重扫后均保持一致。
+- 调试版真实窗口验证：点击「通道1」的窗口 Combobox 原位展开，顶部显示「搜索窗口标题、进程或 PID…」搜索栏，下面每项有图标、窗口标题、进程与 PID，当前项「未选择」带对勾；输入 `Arke` 后只保留 `dist - Arke`（图标 + `arke-0.15.0.exe · PID 23440`）；点击该项后触发条显示图标与 `dist - Arke`，`config.ini` 写入 `WindowTitle=dist - Arke`、`WindowPID=23440`，状态栏提示「通道 1 已指向：dist - Arke」。
+- 37 项单元测试通过。
+
+## 未进行的验证
+
+- 未实际启动《燕云十六声》或其它游戏验证真实按键注入；原因：当前环境没有运行中的游戏，且注入验证会实际操控游戏。
+- 未在自动化中触发 UAC 确认框；发布版自动提权路径通过代码审查，冒烟测试使用 `GO_MIDI_NO_ELEVATE=1` 跳过。
+- 未对所有游戏客户端测试 `PostMessage` 兼容性；部分使用 Raw Input / DirectInput 的游戏可能需要在界面把窗口设为「未选择」改用前台的 SendInput，或使用管理员权限。

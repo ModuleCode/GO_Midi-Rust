@@ -1,0 +1,1678 @@
+//! 单页、面向游戏自动演奏的界面。
+//!
+//! 布局沿用原版的使用习惯：播放列表在上方，接着是播放控制、进度条、
+//! 倍速/音域、可动态添加的通道卡片，以及底部的键位、NTP、定时与状态栏。
+//! 所有高频功能都直接可见，不再需要切页寻找。
+
+use super::*;
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::combobox::Combobox;
+use gpui_kit::component::input::{Input, NumberInput};
+use gpui_kit::component::slider::Slider;
+use gpui_kit::component::{
+    Disableable as _, IconName, Selectable as _, Sizable as _, Size, StyledExt as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+
+use crate::core::keymap::{KEYMAP_FF14_ID, KEYMAP_YYS_ID};
+use crate::theme::*;
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_root(window, cx)
+    }
+}
+
+impl AppView {
+    fn render_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(col(BG))
+            .text_color(col(TEXT))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(5.))
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
+                    .child(self.render_playlist_panel(window, cx).flex_1().min_h_0())
+                    .child(self.render_transport_row(cx))
+                    .child(self.render_progress_row(cx))
+                    .child(self.render_speed_pitch_row(cx))
+                    .child(self.render_channel_bars(cx))
+                    .child(self.render_bottom_row(window, cx)),
+            )
+            .child(self.render_status_bar(window, cx))
+            .children(self.render_dialog_overlay(window, cx))
+            .children(self.render_picker_overlay(window, cx))
+    }
+
+    // ───────────────────────── 播放列表 ─────────────────────────
+
+    fn render_playlist_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let current = self.config.current_playlist;
+        let playlist = self.config.playlists.get(current);
+        let files = playlist
+            .map(|playlist| playlist.files.clone())
+            .unwrap_or_default();
+        let query = self.search_query.trim().to_lowercase();
+        let filtered: Vec<(usize, String)> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| {
+                query.is_empty()
+                    || path.to_lowercase().contains(&query)
+                    || file_stem(path).to_lowercase().contains(&query)
+            })
+            .map(|(index, path)| (index, path.clone()))
+            .collect();
+        let can_remove = self
+            .selected_track
+            .is_some_and(|index| index < files.len());
+        let _ = window;
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(4.))
+            // 第 1 行：播放列表选择 + 新建 / 删除 / 重命名
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Combobox::new(&self.playlist_combo)
+                                    .with_size(Size::Medium)
+                                    .w_full()
+                                    .placeholder("选择播放列表")
+                                    .search_placeholder("搜索播放列表…")
+                                    .menu_width(px(380.))
+                                    .menu_max_h(px(260.))
+                                    .render_trigger(|trigger, _window, _cx| {
+                                        let selected = trigger
+                                            .selection()
+                                            .first()
+                                            .map(|(_, item)| (item.title.clone(), item.count));
+                                        match selected {
+                                            Some((title, count)) => div()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .child(icon(IconName::FolderOpen, 15., col(MUTED)))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .truncate()
+                                                        .child(format!(
+                                                            "{}   ·   {} 首",
+                                                            truncate(&title.to_string(), 30),
+                                                            count
+                                                        )),
+                                                )
+                                                .into_any_element(),
+                                            None => div()
+                                                .text_color(col(MUTED))
+                                                .child("选择播放列表")
+                                                .into_any_element(),
+                                        }
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new("playlist-new")
+                            .with_size(Size::Medium).shadow_xs()
+                            .icon(IconName::Plus)
+                            .label("新建")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_playlist_dialog(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("playlist-delete")
+                            .with_size(Size::Medium).shadow_xs()
+                            .icon(IconName::Delete)
+                            .label("删除")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let index = this.config.current_playlist;
+                                this.open_confirm_dialog(DialogKind::DeletePlaylist(index), cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("playlist-rename")
+                            .with_size(Size::Medium).shadow_xs()
+                            .icon(IconName::FileText)
+                            .label("重命名")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_rename_dialog(window, cx)
+                            })),
+                    ),
+            )
+            // 第 2 行：导入 / 移除选中 / 清空 + 搜索
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .child(
+                        Button::new("import-midi")
+                            .primary()
+                            .with_size(Size::Medium).shadow_xs()
+                            .icon(IconName::Plus)
+                            .label("导入文件")
+                            .on_click(cx.listener(|this, _, _, cx| this.import_midi_files(cx))),
+                    )
+                    .child(
+                        Button::new("remove-selected")
+                            .with_size(Size::Medium).shadow_xs()
+                            .icon(IconName::Minus)
+                            .label("移除选中")
+                            .disabled(!can_remove)
+                            .on_click(cx.listener(|this, _, _, cx| this.remove_selected_track(cx))),
+                    )
+                    .child(
+                        Button::new("clear-list")
+                            .with_size(Size::Medium).shadow_xs()
+                            .label("清空列表")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_confirm_dialog(DialogKind::ClearPlaylist, cx)
+                            })),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.search_input)
+                                .with_size(Size::Medium).shadow_xs()
+                                .prefix(icon(IconName::Search, 14., col(MUTED))),
+                        ),
+                    ),
+            )
+            // 曲目列表
+            .child(
+                card()
+                    .flex_1()
+                    .min_h(px(92.))
+                    .p_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(27.))
+                            .flex_shrink_0()
+                            .px_4()
+                            .border_b_1()
+                            .border_color(col(BORDER_SOFT))
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(small_caps("曲目列表", col(MUTED)))
+                                    .children(
+                                        (!query.is_empty()).then(|| {
+                                            pill(
+                                                format!("{} / {} 首", filtered.len(), files.len()),
+                                                col(ACCENT_SOFT),
+                                                col(ACCENT_HOVER),
+                                            )
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(col(FAINT))
+                                    .child("拖拽把手排序  ·  单击载入  ·  ▶ 立即播放"),
+                            ),
+                    )
+                    .child(if files.is_empty() {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(icon(IconName::FolderOpen, 30., col(FAINT)))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("播放列表还是空的"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(col(MUTED))
+                                    .child("导入 .mid / .midi 文件，开始自动弹琴。"),
+                            )
+                            .child(
+                                Button::new("empty-import")
+                                    .primary()
+                                    .with_size(Size::Medium).shadow_xs()
+                                    .icon(IconName::Plus)
+                                    .label("导入 MIDI 文件")
+                                    .on_click(cx.listener(|this, _, _, cx| this.import_midi_files(cx))),
+                            )
+                            .into_any_element()
+                    } else if filtered.is_empty() {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(icon(IconName::Search, 28., col(FAINT)))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("没有匹配的曲目"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(col(MUTED))
+                                    .child("试试更短的关键词，或清空搜索框。"),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("track-list")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .gap(px(3.))
+                            .p_2()
+                            .overflow_y_scroll()
+                            .children(filtered.iter().map(|(index, path)| {
+                                self.render_track_row(*index, path, cx)
+                            }))
+                            .into_any_element()
+                    }),
+            )
+    }
+
+    fn render_track_row(&self, index: usize, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let title = file_stem(path);
+        let parent = Path::new(path)
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+        let detail = match self.midi_cache.get(path) {
+            Some(midi) => format!(
+                "{} · {} 音符 · {} 音轨",
+                format_time(midi.length),
+                midi.total_notes,
+                midi.tracks.len()
+            ),
+            None => "MIDI 曲目".to_string(),
+        };
+        let selected = self.selected_track == Some(index);
+        let is_loaded = self.loaded_path.as_deref() == Some(path);
+        let is_playing = is_loaded && self.snapshot.status == EngineStatus::Playing;
+        let subtitle = format!("{}   ·   {}", truncate(&parent, 56), detail);
+        let drag_payload = TrackDrag {
+            from: index,
+            title: truncate(&title, 30),
+            subtitle: format!("移动到第 {} 位", index + 1),
+        };
+        div()
+            .id(("track-row", index))
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .h(px(44.))
+            .px_2()
+            .rounded(px(8.))
+            .bg(if selected { col(ACCENT_SOFT).opacity(0.8) } else { col(SURFACE) })
+            .border_1()
+            .border_color(if selected { col(ACCENT).opacity(0.58) } else { col(BORDER_SOFT) })
+            .hover(|style| style.bg(col(SURFACE_2)))
+            .drag_over::<TrackDrag>(|style, _, _, _| style.bg(col(ACCENT_SOFT)))
+            .on_drop(cx.listener(move |this, drag: &TrackDrag, _, cx| {
+                this.reorder_track(drag.from, index, cx)
+            }))
+            .child(
+                div()
+                    .id(("track-drag", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(CONTROL_RADIUS))
+                    .text_color(col(FAINT))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(col(SURFACE_3)).text_color(col(TEXT)))
+                    .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .child(icon(IconName::EllipsisVertical, 14., col(MUTED))),
+            )
+            .child(
+                div()
+                    .w(px(24.))
+                    .text_size(px(10.5))
+                    .text_color(col(FAINT))
+                    .child(format!("{:02}", index + 1)),
+            )
+            .child(
+                Button::new(("track-select", index))
+                    .ghost()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(40.))
+                    .justify_start()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.click_count() >= 2 {
+                            this.restart_track_row(index, cx);
+                        } else {
+                            this.click_track_row(index, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .items_start()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(truncate(&title, 60)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(col(MUTED))
+                                    .child(subtitle),
+                            ),
+                    ),
+            )
+            .children(is_loaded.then(|| {
+                pill(
+                    if is_playing { "播放中" } else { "已载入" },
+                    if is_playing { col(MINT_DARK) } else { col(ACCENT_SOFT) },
+                    if is_playing { col(MINT) } else { col(ACCENT_HOVER) },
+                )
+                .into_any_element()
+            }))
+            .child(
+                round_button(("track-play", index), IconName::Play, 28.)
+                    .on_click(cx.listener(move |this, _, _, cx| this.play_track_row(index, cx))),
+            )
+            .child(
+                round_button(("track-remove", index), IconName::Delete, 28.)
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_track(index, cx))),
+            )
+            .into_any_element()
+    }
+
+    // ───────────────────────── 播放控制与进度条 ─────────────────────────
+
+    fn render_transport_row(&self, cx: &mut Context<Self>) -> Div {
+        let playing = self.snapshot.status == EngineStatus::Playing;
+        let (play_label, play_icon) = if playing {
+            ("暂停", IconName::Pause)
+        } else if self.snapshot.status == EngineStatus::Paused {
+            ("继续", IconName::Play)
+        } else {
+            ("播放", IconName::Play)
+        };
+        let (hotkey_text, hotkey_bg, hotkey_fg) = if self.hotkey_error.is_some() {
+            ("F12 被占用", col(AMBER_DARK), col(AMBER))
+        } else if self.hotkey_registered {
+            ("F12 就绪", col(GREEN_DARK), col(GREEN))
+        } else {
+            ("F12 注册中", col(SURFACE_2), col(MUTED))
+        };
+        let decompose_button = if self.config.decompose {
+            Button::new("decompose-toggle").with_size(Size::Medium).shadow_xs().primary()
+        } else {
+            Button::new("decompose-toggle").with_size(Size::Medium).shadow_xs()
+        };
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .h(px(32.))
+            .flex_shrink_0()
+            .child(
+                Button::new("transport-prev")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::ChevronLeft)
+                    .label("上一曲")
+                    .on_click(cx.listener(|this, _, _, cx| this.skip_track(-1, cx))),
+            )
+            .child(
+                Button::new("transport-play")
+                    .with_size(Size::Medium).shadow_xs()
+                    .primary()
+                    .icon(play_icon)
+                    .label(play_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_playback_click(cx))),
+            )
+            .child(
+                Button::new("transport-stop")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::Square)
+                    .label("停止")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_playback(cx))),
+            )
+            .child(
+                Button::new("transport-next")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::ChevronRight)
+                    .label("下一曲")
+                    .on_click(cx.listener(|this, _, _, cx| this.skip_track(1, cx))),
+            )
+            .child(div().w(px(2.)))
+            .child(
+                Button::new("mode-cycle")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::ChevronsUpDown)
+                    .label(self.config.play_mode.label())
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_play_mode(cx))),
+            )
+            .child(
+                decompose_button
+                    .label(if self.config.decompose {
+                        "和弦分解"
+                    } else {
+                        "单音模式"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.config.decompose;
+                        this.toggle_decompose(next, cx)
+                    })),
+            )
+            .child(div().flex_1())
+            .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child("全局播放 / 暂停"),
+            )
+    }
+
+    fn render_progress_row(&self, cx: &mut Context<Self>) -> Div {
+        let duration = self
+            .midi
+            .as_ref()
+            .map(|midi| midi.length)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let current = self.snapshot.current_time.clamp(0.0, duration.max(0.0));
+        let view = cx.entity();
+        let denominator = duration.max(0.0001);
+        let a_frac = self.ab_a.map(|a| (a / denominator).clamp(0.0, 1.0) as f32);
+        let b_frac = self.ab_b.map(|b| (b / denominator).clamp(0.0, 1.0) as f32);
+        let marker = |fraction: f32, color: u32| -> AnyElement {
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(relative(fraction))
+                .ml(px(-7.))
+                .w(px(14.))
+                .h(px(16.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(16.))
+                        .text_color(col(color))
+                        .child("▼"),
+                )
+                .into_any_element()
+        };
+        let mut overlays: Vec<AnyElement> = Vec::new();
+        if let (Some(a), Some(b)) = (a_frac, b_frac) {
+            if b > a {
+                overlays.push(
+                    div()
+                        .absolute()
+                        .top(px(18.))
+                        .h(px(11.))
+                        .left(relative(a))
+                        .w(relative((b - a).max(0.001)))
+                        .rounded(px(4.))
+                        .bg(col(0xF59E0B).opacity(0.35))
+                        .into_any_element(),
+                );
+            }
+        }
+        if let Some(a) = a_frac {
+            overlays.push(marker(a, 0xEF4444));
+        }
+        if let Some(b) = b_frac {
+            overlays.push(marker(b, 0x22C55E));
+        }
+        div()
+            .h_flex()
+            .items_center()
+            .gap_3()
+            .h(px(36.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w(px(52.))
+                    .text_size(px(11.5))
+                    .font_family("Consolas")
+                    .text_color(col(TEXT_SOFT))
+                    .child(format_time(current)),
+            )
+            .child(
+                div()
+                    .id("progress-area")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(34.))
+                    .on_prepaint(move |bounds, _, cx| {
+                        view.update(cx, |this, _| {
+                            this.roll_bounds = Some(bounds);
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_roll_mouse_down))
+                    .on_mouse_move(cx.listener(Self::on_roll_mouse_move))
+                    .on_mouse_up(MouseButton::Right, cx.listener(Self::on_roll_mouse_up))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(12.))
+                            .left(px(0.))
+                            .right(px(0.))
+                            .child(Slider::new(&self.progress_slider).w_full()),
+                    )
+                    .children(overlays),
+            )
+            .child(
+                div()
+                    .w(px(52.))
+                    .text_align(TextAlign::Right)
+                    .text_size(px(11.5))
+                    .font_family("Consolas")
+                    .text_color(col(MUTED))
+                    .child(format_time(duration)),
+            )
+    }
+
+    fn render_speed_pitch_row(&self, cx: &mut Context<Self>) -> Div {
+        let current_file = self
+            .loaded_path
+            .as_deref()
+            .map(file_stem)
+            .unwrap_or_else(|| "未选择文件".into());
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .h(px(34.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(34.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("倍速"),
+                    )
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .child(
+                                NumberInput::new(&self.speed_input)
+                                    .with_size(Size::Medium)
+                                    .appearance(false)
+                                    .w_full()
+                                    .bg(col(SURFACE_3))
+                                    .rounded(px(CONTROL_RADIUS)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(4.)),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(34.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("目标音域"),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .child(
+                                NumberInput::new(&self.pitch_min_input)
+                                    .with_size(Size::Medium)
+                                    .appearance(false)
+                                    .w_full()
+                                    .bg(col(SURFACE_3))
+                                    .rounded(px(CONTROL_RADIUS)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .text_color(col(FAINT))
+                            .child("↔"),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .child(
+                                NumberInput::new(&self.pitch_max_input)
+                                    .with_size(Size::Medium)
+                                    .appearance(false)
+                                    .w_full()
+                                    .bg(col(SURFACE_3))
+                                    .rounded(px(CONTROL_RADIUS)),
+                            ),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(icon(IconName::FileText, 14., col(MUTED)))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(if self.midi.is_some() { col(TEXT_SOFT) } else { col(MUTED) })
+                    .child(truncate(&current_file, 42)),
+            )
+    }
+
+    // ───────────────────────── 可动态添加的通道（默认 1 个，最多 8 个） ─────────────────────────
+
+    fn render_channel_bars(&self, cx: &mut Context<Self>) -> Div {
+        let rows = (0..CHANNEL_COUNT)
+            .step_by(2)
+            .map(|start| {
+                div()
+                    .h_flex()
+                    .items_stretch()
+                    .gap_2()
+                    .w_full()
+                    .children(
+                        (start..(start + 2).min(CHANNEL_COUNT))
+                            .map(|index| self.render_channel_bar(index, cx)),
+                    )
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .flex_shrink_0()
+            .children(rows)
+    }
+
+    fn render_channel_bar(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let Some(channel) = self.config.channels.get(index) else {
+            return div();
+        };
+        let enabled = channel.enabled;
+        let channel_toggle = if enabled {
+            Button::new(("channel-toggle", index))
+                .with_size(Size::Medium)
+                .shadow_xs()
+                .primary()
+        } else {
+            Button::new(("channel-toggle", index))
+                .with_size(Size::Medium)
+                .shadow_xs()
+        };
+        let dim = if enabled { 1.0 } else { 0.68 };
+        card()
+            .h(px(36.))
+            .flex_1()
+            .min_w_0()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .opacity(dim)
+            .child(
+                channel_toggle
+                    .label(format!("通道{}", index + 1))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_channel_enabled(index, !enabled, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Combobox::new(&self.window_combos[index])
+                            .with_size(Size::Medium)
+                            .w_full()
+                            .placeholder("未选择")
+                            .search_placeholder("搜索窗口标题、进程或 PID…")
+                            .menu_width(px(420.))
+                            .menu_max_h(px(300.))
+                            .variable_item_height(true)
+                            .render_trigger(|trigger, _window, _cx| {
+                                let selected = trigger
+                                    .selection()
+                                    .first()
+                                    .map(|(_, item)| (item.icon.clone(), item.title.clone()));
+                                match selected {
+                                    Some((icon_name, title)) => div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(icon(icon_name, 15., col(MUTED)))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .child(title),
+                                        )
+                                        .into_any_element(),
+                                    None => div()
+                                        .text_color(col(MUTED))
+                                        .child("未选择")
+                                        .into_any_element(),
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_shrink_0()
+                    .child(
+                        NumberInput::new(&self.transpose_inputs[index])
+                            .with_size(Size::Medium)
+                            .appearance(false)
+                            .w_full()
+                            .bg(col(SURFACE_3))
+                            .rounded(px(CONTROL_RADIUS)),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(108.))
+                    .flex_shrink_0()
+                    .child(
+                        Combobox::new(&self.track_combos[index])
+                            .with_size(Size::Medium)
+                            .w_full()
+                            .placeholder("全部音轨")
+                            .menu_width(px(260.))
+                            .menu_max_h(px(260.)),
+                    ),
+            )
+    }
+
+    fn render_bottom_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let now_ms = NtpClock::global().now_unix_ms();
+        let (ntp_dot, ntp_text, ntp_bg, ntp_fg) = if self.ntp.synced {
+            (
+                col(GREEN),
+                format!("NTP {}", format_local_time(now_ms, "%H:%M:%S")),
+                col(GREEN_DARK).opacity(0.65),
+                col(GREEN),
+            )
+        } else if self.ntp.syncing {
+            (
+                col(AMBER),
+                "NTP 同步中…".into(),
+                col(AMBER_DARK).opacity(0.7),
+                col(AMBER),
+            )
+        } else {
+            (
+                col(FAINT),
+                "NTP 未同步".into(),
+                col(SURFACE_2),
+                col(MUTED),
+            )
+        };
+        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
+        let toggle_schedule = if scheduled {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
+        } else {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
+        };
+        let _ = window;
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .h(px(32.))
+            .flex_shrink_0()
+            .child(
+                Button::new("keymap-load")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::FolderOpen)
+                    .label("加载键位")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_picker(PickerKind::Keymap, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("keymap-save")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::FileText)
+                    .label("保存键位")
+                    .on_click(cx.listener(|this, _, _, cx| this.export_keymap(cx))),
+            )
+            .child(
+                Button::new("keymap-reset")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::RefreshCw)
+                    .label("重置键位")
+                    .on_click(cx.listener(|this, _, window, cx| this.reset_keymap_default(window, cx))),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child(truncate(&self.config.keymap_name, 22)),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("ntp-chip")
+                    .with_size(Size::Medium).shadow_xs()
+                    .ghost().shadow_xs()
+                    .icon(IconName::RefreshCw)
+                    .label(ntp_text)
+                    .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
+            )
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(20.))
+                    .mx_1()
+                    .bg(col(BORDER)),
+            )
+            .child(small_caps("定时", col(MUTED)))
+            .child(
+                div().w(px(108.)).child(
+                    Input::new(&self.schedule_input)
+                        .with_size(Size::Medium).shadow_xs()
+                        .prefix(icon(IconName::Calendar, 13., col(MUTED))),
+                ),
+            )
+            .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
+                if this.snapshot.status == EngineStatus::Scheduled {
+                    this.cancel_schedule(cx)
+                } else {
+                    this.schedule_from_input(cx)
+                }
+            })))
+    }
+
+    fn render_status_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (status_text, status_color) = if let Some(toast) = &self.toast {
+            let color = match toast.kind {
+                ToastKind::Info => col(BLUE),
+                ToastKind::Success => col(GREEN),
+                ToastKind::Warning => col(AMBER),
+                ToastKind::Error => col(ROSE),
+            };
+            (toast.message.clone(), color)
+        } else if self.snapshot.status == EngineStatus::Scheduled {
+            if let Some(original) = self.schedule_original_target_ms {
+                let remaining = (original - NtpClock::global().now_unix_ms()).max(0.0);
+                (
+                    format!(
+                        "定时播放已设定：{} · 还有 {}",
+                        format_local_time(original, "%H:%M:%S"),
+                        format_duration_ms(remaining)
+                    ),
+                    col(AMBER),
+                )
+            } else {
+                ("定时播放已设定，等待开始".into(), col(AMBER))
+            }
+        } else {
+            (
+                "就绪 · 导入 MIDI 后选择游戏窗口与「燕云十六声」键位，即可自动演奏 · 右键进度条设置 AB 循环"
+                    .into(),
+                col(MUTED),
+            )
+        };
+        let bpm_text = match &self.midi {
+            Some(midi) => format!(
+                "BPM: {:.0} | {}/{}",
+                midi.bpm, midi.time_signature.0, midi.time_signature.1
+            ),
+            None => "BPM: --".into(),
+        };
+        let latency = self.config.latency_comp_ms;
+        div()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .h(px(32.))
+            .flex_shrink_0()
+            .px_5()
+            .bg(col(SIDEBAR))
+            .border_t_1()
+            .border_color(col(BORDER_SOFT))
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .child(dot(status_color, 5.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(TEXT_SOFT))
+                            .child(truncate(&status_text, 98)),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(MUTED))
+                            .child("延迟补偿"),
+                    )
+                    .child(
+                        round_button("latency-minus", IconName::Minus, 22.)
+                            .on_click(cx.listener(|this, _, _, cx| this.adjust_latency(-10, cx))),
+                    )
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .text_align(TextAlign::Center)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{latency} ms")),
+                    )
+                    .child(
+                        round_button("latency-plus", IconName::Plus, 22.)
+                            .on_click(cx.listener(|this, _, _, cx| this.adjust_latency(10, cx))),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(16.))
+                            .mx_1()
+                            .bg(col(BORDER)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(ACCENT_HOVER))
+                            .child(bpm_text),
+                    )
+                    .child(
+                        if self.elevated {
+                            pill("管理员", col(MINT_DARK), col(MINT)).into_any_element()
+                        } else {
+                            Button::new("auth-chip")
+                                .with_size(Size::Medium).shadow_xs()
+                                .label("标准权限 · 点击提权")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restart_as_admin(window, cx)
+                                }))
+                                .into_any_element()
+                        },
+                    ),
+            )
+    }
+
+    // ───────────────────────── 文本对话框 ─────────────────────────
+
+    fn render_dialog_overlay(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.dialog.as_ref()?;
+        let needs_input = matches!(
+            dialog.kind,
+            DialogKind::NewPlaylist | DialogKind::RenamePlaylist(_)
+        );
+        let confirm = if dialog.danger {
+            Button::new("dialog-confirm").danger()
+        } else {
+            Button::new("dialog-confirm").primary()
+        };
+        let panel = card()
+            .w(px(440.))
+            .p_6()
+            .gap_4()
+            .bg(col(SURFACE))
+            .border_color(col(BORDER))
+            .shadow_2xl()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(dialog.title.clone()),
+                    )
+                    .child(
+                        round_button("dialog-close", IconName::Close, 28.).on_click(
+                            cx.listener(|this, _, _, cx| this.close_dialog(cx)),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(20.))
+                    .text_color(col(MUTED))
+                    .child(dialog.message.clone()),
+            )
+            .when(needs_input, |this| {
+                this.child(Input::new(&self.dialog_input).w_full())
+            })
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("dialog-cancel")
+                            .with_size(Size::Medium).shadow_xs()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx))),
+                    )
+                    .child(
+                        confirm
+                            .with_size(Size::Medium).shadow_xs()
+                            .label(dialog.confirm_label.clone())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_dialog(window, cx)
+                            })),
+                    ),
+            );
+        Some(
+            div()
+                .id("dialog-backdrop")
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(col(0x111827).opacity(0.28))
+                .occlude()
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    // ───────────────────────── 选择器（播放列表 / 窗口 / 音轨 / 键位） ─────────────────────────
+
+    fn render_picker_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.picker.as_ref()?;
+        let query = picker.query.trim().to_lowercase();
+        let (title, subtitle, footer) = match picker.kind {
+            PickerKind::Window(index) => (
+                "选择目标窗口".to_string(),
+                "选中后改用 PostMessage 向此窗口发送按键，不抢占焦点。".to_string(),
+                format!("通道 {} · 窗口列表每 3 秒自动刷新", index + 1),
+            ),
+            PickerKind::Track(index) => (
+                "选择音轨".to_string(),
+                "仅播放此音轨；「全部音轨」会跳过第 10 通道打击乐。".to_string(),
+                format!("通道 {} · 选中后立即生效", index + 1),
+            ),
+            PickerKind::Playlist => (
+                "切换播放列表".to_string(),
+                "选择要查看和播放的列表；每个列表独立保存。".to_string(),
+                format!("共 {} 个播放列表", self.config.playlists.len()),
+            ),
+            PickerKind::Keymap => (
+                "加载键位方案".to_string(),
+                "选择内置预设、自定义映射，或从 TXT 文件导入。".to_string(),
+                format!("当前使用：{}", self.config.keymap_name),
+            ),
+        };
+
+        let mut option_rows: Vec<AnyElement> = Vec::new();
+        match picker.kind {
+            PickerKind::Window(index) => {
+                let current_target = self
+                    .config
+                    .channels
+                    .get(index)
+                    .and_then(|channel| channel.window.as_ref());
+                let none_selected = current_target.is_none();
+                if query.is_empty() || "未选择 前台窗口 sendinput".contains(&query) {
+                    option_rows.push(
+                        Button::new("picker-window-none").ghost().shadow_xs()
+                            .h(px(58.))
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if none_selected { col(ACCENT_SOFT) } else { col(SURFACE) })
+                            .border_1()
+                            .border_color(if none_selected { col(ACCENT).opacity(0.5) } else { col(BORDER_SOFT) })
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_window(index, None, cx)))
+                            .child(icon(IconName::Globe, 17., col(ACCENT_HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("未选择 · 前台窗口（SendInput）"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(col(MUTED))
+                                            .child("将按键发送给当前拥有输入焦点的窗口；请保持游戏在前台。"),
+                                    ),
+                            )
+                            .children(none_selected.then(|| icon(IconName::Check, 16., col(ACCENT_HOVER))))
+                            .into_any_element(),
+                    );
+                }
+                for window_info in self.windows.iter().filter(|window| {
+                    query.is_empty()
+                        || window.title.to_lowercase().contains(&query)
+                        || window.process.to_lowercase().contains(&query)
+                        || window.pid.to_string().contains(&query)
+                }) {
+                    let selected = current_target.is_some_and(|target| target.hwnd == window_info.hwnd);
+                    let window_info = window_info.clone();
+                    let window_id = window_info.hwnd;
+                    let window_for_click = window_info.clone();
+                    option_rows.push(
+                        Button::new(("picker-window", window_id as usize)).ghost().shadow_xs()
+                            .h(px(58.))
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if selected { col(ACCENT_SOFT) } else { col(SURFACE) })
+                            .border_1()
+                            .border_color(if selected { col(ACCENT).opacity(0.5) } else { col(BORDER_SOFT) })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose_window(index, Some(&window_for_click), cx)
+                            }))
+                            .child(icon(IconName::Frame, 17., col(ACCENT_HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(truncate(&window_info.title, 46)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(col(MUTED))
+                                            .child(format!(
+                                                "{}  ·  PID {}",
+                                                window_info.process, window_info.pid
+                                            )),
+                                    ),
+                            )
+                            .children(selected.then(|| icon(IconName::Check, 16., col(ACCENT_HOVER))))
+                            .into_any_element(),
+                    );
+                }
+            }
+            PickerKind::Track(index) => {
+                let none_selected = self
+                    .config
+                    .channels
+                    .get(index)
+                    .is_some_and(|channel| channel.track.is_none());
+                if query.is_empty() || "全部音轨 all".contains(&query) {
+                    option_rows.push(
+                        Button::new("picker-track-none").ghost().shadow_xs()
+                            .h(px(58.))
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if none_selected { col(ACCENT_SOFT) } else { col(SURFACE) })
+                            .border_1()
+                            .border_color(if none_selected { col(ACCENT).opacity(0.5) } else { col(BORDER_SOFT) })
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_track(index, None, cx)))
+                            .child(icon(IconName::Play, 17., col(ACCENT_HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("全部音轨"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(col(MUTED))
+                                            .child("跳过第 10 通道打击乐；所有音轨共用统一的智能八度移调"),
+                                    ),
+                            )
+                            .children(none_selected.then(|| icon(IconName::Check, 16., col(ACCENT_HOVER))))
+                            .into_any_element(),
+                    );
+                }
+                if let Some(midi) = &self.midi {
+                    for (track_index, track) in midi.tracks.iter().enumerate() {
+                        let display_name = track.display_name(track_index);
+                        if !query.is_empty()
+                            && !display_name.to_lowercase().contains(&query)
+                            && !(track_index + 1).to_string().contains(&query)
+                        {
+                            continue;
+                        }
+                        let selected = self
+                            .config
+                            .channels
+                            .get(index)
+                            .is_some_and(|channel| channel.track == Some(track_index));
+                        option_rows.push(
+                            Button::new(("picker-track", track_index)).ghost().shadow_xs()
+                            .h(px(58.))
+                                .h_flex()
+                                .items_center()
+                                .gap_3()
+                                .p_3()
+                                .rounded(px(CONTROL_RADIUS))
+                                .bg(if selected { col(ACCENT_SOFT) } else { col(SURFACE) })
+                                .border_1()
+                                .border_color(if selected { col(ACCENT).opacity(0.5) } else { col(BORDER_SOFT) })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_track(index, Some(track_index), cx)
+                                }))
+                                .child(icon(IconName::Play, 17., col(ACCENT_HOVER)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(format!(
+                                                    "{:02} · {}",
+                                                    track_index + 1,
+                                                    truncate(&display_name, 38)
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(col(MUTED))
+                                                .child(format!("{} 个音符", track.note_count)),
+                                        ),
+                                )
+                                .children(selected.then(|| icon(IconName::Check, 16., col(ACCENT_HOVER))))
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+            PickerKind::Playlist => {
+                for (index, playlist) in self.config.playlists.iter().enumerate() {
+                    if !query.is_empty() && !playlist.name.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let selected = index == self.config.current_playlist;
+                    let playlist_name = playlist.name.clone();
+                    let count = playlist.files.len();
+                    option_rows.push(
+                        Button::new(("picker-playlist", index)).ghost().shadow_xs()
+                            .h(px(58.))
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if selected { col(ACCENT_SOFT) } else { col(SURFACE) })
+                            .border_1()
+                            .border_color(if selected { col(ACCENT).opacity(0.5) } else { col(BORDER_SOFT) })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_playlist_from_picker(index, window, cx)
+                            }))
+                            .child(icon(IconName::FolderOpen, 17., col(ACCENT_HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(truncate(&playlist_name, 42)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(col(MUTED))
+                                            .child(format!("{count} 首曲目")),
+                                    ),
+                            )
+                            .children(selected.then(|| icon(IconName::Check, 16., col(ACCENT_HOVER))))
+                            .into_any_element(),
+                    );
+                }
+            }
+            PickerKind::Keymap => {
+                let mut items: Vec<(String, String, String, IconName)> = vec![
+                    (
+                        "FF14 默认键位".into(),
+                        KEYMAP_FF14_ID.into(),
+                        "37 个映射 · 目标音域 48–84".into(),
+                        IconName::Star,
+                    ),
+                    (
+                        "燕云十六声".into(),
+                        KEYMAP_YYS_ID.into(),
+                        "36 个映射 · 目标音域 48–83 · 含 Shift / Ctrl 修饰".into(),
+                        IconName::Asterisk,
+                    ),
+                ];
+                for (name, source) in &self.custom_keymaps {
+                    items.push((
+                        name.clone(),
+                        source.clone(),
+                        "自定义 TXT 方案".into(),
+                        IconName::FileText,
+                    ));
+                }
+                for (index, (name, source, subtitle, icon_name)) in items.into_iter().enumerate() {
+                    if !query.is_empty()
+                        && !name.to_lowercase().contains(&query)
+                        && !subtitle.to_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    let selected = self.config.keymap_source == source;
+                    let source_for_click = source.clone();
+                    let name_for_click = name.clone();
+                    option_rows.push(
+                        Button::new(("picker-keymap", index)).ghost().shadow_xs()
+                            .h(px(58.))
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(if selected { col(ACCENT_SOFT) } else { col(SURFACE) })
+                            .border_1()
+                            .border_color(if selected { col(ACCENT).opacity(0.5) } else { col(BORDER_SOFT) })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_keymap_from_picker(
+                                    &source_for_click,
+                                    &name_for_click,
+                                    window,
+                                    cx,
+                                )
+                            }))
+                            .child(icon(icon_name, 17., col(ACCENT_HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(col(MUTED))
+                                            .child(subtitle),
+                                    ),
+                            )
+                            .children(selected.then(|| icon(IconName::Check, 16., col(ACCENT_HOVER))))
+                            .into_any_element(),
+                    );
+                }
+                if query.is_empty()
+                    || "导入 txt 文件自定义键位".contains(&query)
+                    || "import".contains(&query)
+                {
+                    option_rows.push(
+                        Button::new("picker-keymap-import").ghost().shadow_xs()
+                            .h(px(58.))
+                            .h_flex()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(col(SURFACE_2))
+                            .border_1()
+                            .border_color(col(BORDER))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.picker = None;
+                                this.import_keymap(window, cx);
+                            }))
+                            .child(icon(IconName::FolderOpen, 17., col(MINT)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("从 TXT 文件导入…"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(col(MUTED))
+                                            .child("支持 UTF-8 / GBK 等编码；导入后自动设为当前键位"),
+                                    ),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+
+        let empty_text = match picker.kind {
+            PickerKind::Window(_) => "没有匹配的可见窗口。请确认游戏已经启动，或换一个关键词。",
+            PickerKind::Track(_) => {
+                if self.midi.is_none() {
+                    "尚未载入 MIDI。请先在播放列表中选择一首曲目，再选择具体音轨。"
+                } else {
+                    "没有匹配的音轨。"
+                }
+            }
+            PickerKind::Playlist => "没有匹配的播放列表。",
+            PickerKind::Keymap => "没有匹配的键位方案。",
+        };
+        let list = div()
+            .id("picker-options")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pr_1()
+            .when(option_rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .p_6()
+                        .text_size(px(12.))
+                        .text_color(col(MUTED))
+                        .child(empty_text),
+                )
+            })
+            .children(option_rows);
+        let _ = window;
+        let panel = card()
+            .w(px(610.))
+            .h(px(552.))
+            .p_5()
+            .gap_3()
+            .bg(col(SURFACE))
+            .border_color(col(BORDER))
+            .shadow_2xl()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(col(MUTED))
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        round_button("picker-close", IconName::Close, 28.).on_click(
+                            cx.listener(|this, _, _, cx| this.close_picker(cx)),
+                        ),
+                    ),
+            )
+            .child(
+                Input::new(&self.picker_input)
+                    .prefix(icon(IconName::Search, 15., col(MUTED))),
+            )
+            .child(list)
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(FAINT))
+                            .child(truncate(&footer, 62)),
+                    )
+                    .child(
+                        Button::new("picker-cancel")
+                            .with_size(Size::Medium).shadow_xs()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_picker(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .id("picker-backdrop")
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(col(0x111827).opacity(0.28))
+                .occlude()
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}
+
+/// 统一使用 GPUI Kit 的 `Button` 作为图标按钮，替代任何自绘按钮。
+fn round_button(id: impl Into<ElementId>, icon_name: IconName, _size: f32) -> Button {
+    Button::new(id).with_size(Size::Medium).shadow_xs().icon(icon_name)
+}

@@ -1000,6 +1000,26 @@ impl AppView {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
             )
+            .child(
+                Button::new("channels-toggle")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .icon(if self.channels_expanded {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .label(if self.channels_expanded { "收起通道" } else { "展开通道" })
+                    .tooltip(if self.channels_expanded {
+                        "收起通道设置"
+                    } else {
+                        "展开通道设置"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.channels_expanded = !this.channels_expanded;
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1())
             .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
             .child(
@@ -1315,11 +1335,6 @@ impl AppView {
         } else {
             Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
         };
-        let current_file = self
-            .loaded_path
-            .as_deref()
-            .map(file_stem)
-            .unwrap_or_else(|| "未选择文件".into());
         let group_title = |title: &'static str| {
             div()
                 .text_size(px(10.5))
@@ -1470,65 +1485,6 @@ impl AppView {
                     ),
             );
 
-        let info_group = GroupBox::new()
-            .id("info-group")
-            .title(group_title("通道与信息"))
-            .border_1()
-            .border_color(col(BORDER_SOFT))
-            .rounded(px(CONTROL_RADIUS))
-            .bg(col(SURFACE))
-            .shadow_xs()
-            .pt_1()
-            .px_2()
-            .pb_2()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .w_full()
-                    .child(
-                        Button::new("channels-toggle")
-                            .with_size(Size::Medium)
-                            .shadow_xs()
-                            .icon(if self.channels_expanded {
-                                IconName::ChevronUp
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .label(if self.channels_expanded { "收起通道" } else { "展开通道" })
-                            .tooltip(if self.channels_expanded {
-                                "收起通道设置"
-                            } else {
-                                "展开通道设置"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.channels_expanded = !this.channels_expanded;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .w_full()
-                            .child(icon(IconName::FileText, 14., col(MUTED)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(if self.midi.is_some() { col(TEXT_SOFT) } else { col(MUTED) })
-                                    .child(truncate(&current_file, 42)),
-                            ),
-                    ),
-            );
-
         div()
             .h_flex()
             .items_stretch()
@@ -1537,7 +1493,6 @@ impl AppView {
             .flex_shrink_0()
             .child(div().w(px(292.)).flex_shrink_0().child(keymap_group))
             .child(div().flex_1().min_w(px(0.)).child(timing_group))
-            .child(div().w(px(200.)).flex_shrink_0().child(info_group))
     }
 
     fn render_status_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1584,6 +1539,11 @@ impl AppView {
                 col(MUTED),
             )
         };
+        let current_file = self
+            .loaded_path
+            .as_deref()
+            .map(file_stem)
+            .unwrap_or_else(|| "未选择文件".into());
         let bpm_text = match &self.midi {
             Some(midi) => format!(
                 "BPM: {:.0} | {}/{}",
@@ -1623,6 +1583,26 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .flex_shrink_0()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .w(px(170.))
+                            .justify_end()
+                            .child(icon(IconName::FileText, 14., col(MUTED)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(if self.midi.is_some() { col(TEXT_SOFT) } else { col(MUTED) })
+                                    .child(truncate(&current_file, 42)),
+                            ),
+                    )
                     .child(
                         div()
                             .text_size(px(11.))

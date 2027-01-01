@@ -752,11 +752,13 @@ impl AppView {
                     let Some(value) = values.first() else {
                         return;
                     };
-                    let labels = this.track_combo_labels();
                     let track = if value == "全部音轨" {
                         None
                     } else {
-                        labels.iter().skip(1).position(|label| label == value)
+                        this.track_combo_options()
+                            .into_iter()
+                            .find(|(_, label)| label == value)
+                            .map(|(index, _)| index)
                     };
                     if this
                         .config
@@ -962,19 +964,36 @@ impl AppView {
         view
     }
 
-    /// GPUI Kit Combobox 的音轨选项：第 0 项固定为全部音轨，其后与 MIDI 音轨一一对应。
-    fn track_combo_labels(&self) -> Vec<String> {
-        let mut labels = vec!["全部音轨".to_string()];
+    /// GPUI Kit Combobox 的音轨选项：第 0 项固定为全部音轨；其后仅包含含有音符的音轨，
+    /// 并保留 `(MIDI 实际音轨索引, 显示标签)` 的映射，避免过滤空音轨后编号错位。
+    fn track_combo_options(&self) -> Vec<(usize, String)> {
+        let mut options = Vec::new();
         if let Some(midi) = &self.midi {
             for (index, track) in midi.tracks.iter().enumerate() {
-                labels.push(format!(
-                    "{:02} · {}（{} 音符）",
-                    index + 1,
-                    crate::theme::truncate(&track.display_name(index), 22),
-                    track.note_count
+                if track.note_count == 0 {
+                    continue;
+                }
+                options.push((
+                    index,
+                    format!(
+                        "{:02} · {}（{} 音符）",
+                        index + 1,
+                        crate::theme::truncate(&track.display_name(index), 22),
+                        track.note_count
+                    ),
                 ));
             }
         }
+        options
+    }
+
+    fn track_combo_labels(&self) -> Vec<String> {
+        let mut labels = vec!["全部音轨".to_string()];
+        labels.extend(
+            self.track_combo_options()
+                .into_iter()
+                .map(|(_, label)| label),
+        );
         labels
     }
 
@@ -1083,6 +1102,7 @@ impl AppView {
     /// MIDI 载入/卸载后刷新 Combobox 的选项；任何程序性选择变化都同步回当前通道配置。
     fn sync_track_combos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let labels = self.track_combo_labels();
+        let options = self.track_combo_options();
         if labels != self.combo_track_labels {
             for combo in &self.track_combos {
                 combo.update(cx, |state, cx| {
@@ -1098,7 +1118,12 @@ impl AppView {
             .map(|channel| {
                 channel
                     .track
-                    .and_then(|index| labels.get(index + 1).cloned())
+                    .and_then(|index| {
+                        options
+                            .iter()
+                            .find(|(track_index, _)| *track_index == index)
+                            .map(|(_, label)| label.clone())
+                    })
                     .unwrap_or_else(|| labels[0].clone())
             })
             .collect();

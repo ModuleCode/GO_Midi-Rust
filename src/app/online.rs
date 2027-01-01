@@ -1,0 +1,228 @@
+//! MidiShow 在线搜索与下载。
+//!
+//! www.midishow.com 目前没有公开 JSON API，并且对程序请求会返回 Cloudflare
+//! 403；这里使用社区公开的中转服务（它从 midishow.com 曲库抓取搜索结果）。
+//! 用户仍可在浏览器中访问 www.midishow.com 查看原始曲目页面。
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use reqwest::blocking::Client;
+use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+pub(crate) const API_BASE: &str = "https://midishow.tdgzs.top";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct OnlineMidi {
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) id: String,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) title: String,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) author: String,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) downloads: u64,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) rating: f64,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) rating_count: u32,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) size: String,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) duration: String,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) tracks: u32,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) instruments: u32,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) std: String,
+    #[serde(default, deserialize_with = "null_or_default")]
+    pub(crate) cached: bool,
+}
+
+/// Some MidiShow results carry `null` for numeric or text metadata; treat those
+/// fields as their empty default instead of failing the whole result list.
+fn null_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+impl OnlineMidi {
+    pub(crate) fn display_title(&self) -> String {
+        if self.title.trim().is_empty() {
+            format!("MIDI #{}", self.id)
+        } else {
+            self.title.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SearchOutcome {
+    pub(crate) request_id: u64,
+    pub(crate) query: String,
+    pub(crate) page: usize,
+    pub(crate) result: Result<Vec<OnlineMidi>, String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DownloadOutcome {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) result: Result<PathBuf, String>,
+}
+
+fn client() -> Result<Client, String> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        ACCEPT,
+        HeaderValue::from_static("application/json, text/plain, */*"),
+    );
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .default_headers(headers)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| format!("无法初始化网络连接：{error}"))
+}
+
+fn network_error(context: &str, error: reqwest::Error) -> String {
+    format!("{context}：{}", short_error(error.to_string()))
+}
+
+fn short_error(mut message: String) -> String {
+    message = message.replace('\n', " ").replace('\r', " ");
+    let message = message.trim();
+    if message.chars().count() > 160 {
+        format!("{}…", message.chars().take(160).collect::<String>())
+    } else {
+        message.to_string()
+    }
+}
+
+fn api_error(status: u16, body: &str) -> String {
+    let message = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                "服务未返回错误信息".to_string()
+            } else {
+                trimmed.chars().take(160).collect()
+            }
+        });
+    format!("HTTP {status}：{message}")
+}
+
+pub(crate) fn search(query: &str, page: usize) -> Result<Vec<OnlineMidi>, String> {
+    let client = client()?;
+    let response = client
+        .get(format!("{API_BASE}/api/search"))
+        .query(&[("q", query), ("page", &page.to_string())])
+        .send()
+        .map_err(|error| network_error("搜索请求失败", error))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .map_err(|error| network_error("读取搜索响应失败", error))?;
+    if !status.is_success() {
+        return Err(api_error(status.as_u16(), &text));
+    }
+    let value: Value = serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "MidiShow 搜索返回了无法识别的数据：{}",
+            short_error(error.to_string())
+        )
+    })?;
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("MidiShow 搜索服务返回失败")
+            .to_string());
+    }
+    let results = value
+        .get("results")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let items: Vec<OnlineMidi> = serde_json::from_value(results)
+        .map_err(|error| format!("解析搜索结果失败：{}", short_error(error.to_string())))?;
+    Ok(items.into_iter().filter(|item| !item.id.is_empty()).collect())
+}
+
+pub(crate) fn download(item: &OnlineMidi, download_dir: &Path) -> Result<PathBuf, String> {
+    let client = client()?;
+    let response = client
+        .post(format!("{API_BASE}/api/fetch"))
+        .json(&serde_json::json!({ "id": item.id }))
+        .send()
+        .map_err(|error| network_error("获取下载地址失败", error))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .map_err(|error| network_error("读取下载地址响应失败", error))?;
+    if !status.is_success() {
+        return Err(api_error(status.as_u16(), &text));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("下载服务返回了无法识别的数据：{error}"))?;
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("MidiShow 下载服务返回失败")
+            .to_string());
+    }
+    let raw_url = value
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "下载服务未返回文件地址".to_string())?;
+    let url = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url.to_string()
+    } else {
+        format!("{API_BASE}{raw_url}")
+    };
+    let response = client
+        .get(&url)
+        .send()
+        .map_err(|error| network_error("下载 MIDI 文件失败", error))?;
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .map_err(|error| network_error("读取 MIDI 文件失败", error))?;
+    if !status.is_success() {
+        return Err(api_error(status.as_u16(), &String::from_utf8_lossy(&bytes)));
+    }
+    if !bytes.starts_with(b"MThd") {
+        return Err("下载到的文件不是有效的 MIDI（缺少 MThd 文件头）".to_string());
+    }
+    std::fs::create_dir_all(download_dir)
+        .map_err(|error| format!("无法创建下载目录：{error}"))?;
+    let path = download_dir.join(safe_file_name(&item.title, &item.id));
+    std::fs::write(&path, &bytes).map_err(|error| format!("无法保存下载的 MIDI 文件：{error}"))?;
+    Ok(path)
+}
+
+fn safe_file_name(title: &str, id: &str) -> String {
+    let mut name: String = title
+        .chars()
+        .filter(|character| {
+            !character.is_control()
+                && !matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .take(60)
+        .collect();
+    name = name.trim().trim_end_matches('.').trim().to_string();
+    if name.is_empty() {
+        name = "midishow".to_string();
+    }
+    format!("{name} [{id}].mid")
+}

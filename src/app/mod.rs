@@ -1,10 +1,12 @@
 //! 应用状态与交互逻辑。界面绘制位于 `render` 子模块。
 
 mod render;
+mod online;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -27,6 +29,7 @@ use crate::core::ntp::{NtpClock, NtpSnapshot};
 use crate::core::platform::{self, WindowInfo};
 use crate::core::planner::{CHANNEL_COUNT, ChannelConfig, WindowTarget};
 use crate::core::util::{decode_text_bytes, format_time};
+use online::{DownloadOutcome, OnlineMidi, SearchOutcome};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
@@ -40,6 +43,12 @@ pub struct Toast {
     pub message: String,
     pub kind: ToastKind,
     pub expires_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppTab {
+    Local,
+    Online,
 }
 
 /// 播放列表 Combobox 的选项：带文件夹图标、名称与曲目数量。
@@ -282,6 +291,17 @@ pub struct AppView {
     pub(crate) binding_input: Entity<InputState>,
     pub(crate) schedule_input: Entity<InputState>,
     pub(crate) latency_input: Entity<InputState>,
+    pub(crate) active_tab: AppTab,
+    pub(crate) online_search_input: Entity<InputState>,
+    pub(crate) online_query: String,
+    pub(crate) online_page: usize,
+    pub(crate) online_results: Vec<OnlineMidi>,
+    pub(crate) online_searching: bool,
+    pub(crate) online_error: Option<String>,
+    pub(crate) online_request_seq: u64,
+    pub(crate) online_search_rx: Option<Receiver<SearchOutcome>>,
+    pub(crate) online_downloading_id: Option<String>,
+    pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
     pub(crate) pitch_min_input: Entity<InputState>,
     pub(crate) pitch_max_input: Entity<InputState>,
     pub(crate) speed_input: Entity<InputState>,
@@ -351,6 +371,9 @@ impl AppView {
 
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("按曲名搜索当前列表…")
+        });
+        let online_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索 MidiShow 的 MIDI、作者…")
         });
         let dialog_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入名称…"));
         let picker_input =
@@ -485,6 +508,15 @@ impl AppView {
                         this.search_query = query;
                         cx.notify();
                     }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &online_search_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.start_online_search(cx);
                 }
             },
         ));
@@ -862,6 +894,17 @@ impl AppView {
             binding_input,
             schedule_input,
             latency_input,
+            active_tab: AppTab::Local,
+            online_search_input,
+            online_query: String::new(),
+            online_page: 1,
+            online_results: Vec::new(),
+            online_searching: false,
+            online_error: None,
+            online_request_seq: 0,
+            online_search_rx: None,
+            online_downloading_id: None,
+            online_download_rx: None,
             pitch_min_input,
             pitch_max_input,
             speed_input,
@@ -1226,10 +1269,152 @@ impl AppView {
                 redraw = true;
             }
         }
+        if self.poll_online(cx) {
+            redraw = true;
+        }
 
         if redraw || self.snapshot.status == EngineStatus::Playing {
             cx.notify();
         }
+    }
+
+    fn start_online_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.online_search_input.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            self.toast(ToastKind::Warning, "请输入要搜索的 MIDI 关键词", cx);
+            return;
+        }
+        self.begin_online_search(query, 1, cx);
+    }
+
+    fn search_online_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let query = self.online_query.trim().to_string();
+        if query.is_empty() || page == 0 {
+            return;
+        }
+        self.begin_online_search(query, page, cx);
+    }
+
+    fn begin_online_search(&mut self, query: String, page: usize, cx: &mut Context<Self>) {
+        self.online_request_seq = self.online_request_seq.wrapping_add(1);
+        let request_id = self.online_request_seq;
+        self.online_searching = true;
+        self.online_error = None;
+        self.online_query = query.clone();
+        self.online_page = page;
+        self.online_results.clear();
+        let (sender, receiver) = mpsc::channel();
+        self.online_search_rx = Some(receiver);
+        std::thread::spawn(move || {
+            let result = online::search(&query, page);
+            let _ = sender.send(SearchOutcome {
+                request_id,
+                query,
+                page,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn start_online_download(&mut self, item: &OnlineMidi, cx: &mut Context<Self>) {
+        if self.online_downloading_id.is_some() {
+            return;
+        }
+        let id = item.id.clone();
+        let title = item.display_title();
+        let item = item.clone();
+        let download_dir = self
+            .config_store
+            .path
+            .parent()
+            .map(|parent| parent.join("midishow"))
+            .unwrap_or_else(|| PathBuf::from("midishow"));
+        self.online_downloading_id = Some(id);
+        let (sender, receiver) = mpsc::channel();
+        self.online_download_rx = Some(receiver);
+        std::thread::spawn(move || {
+            let result = online::download(&item, &download_dir);
+            let _ = sender.send(DownloadOutcome {
+                id: item.id,
+                title,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn poll_online(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if let Some(result) = self.online_search_rx.as_ref().map(|rx| rx.try_recv()) {
+            match result {
+                Ok(outcome) => {
+                    self.online_search_rx = None;
+                    if outcome.request_id == self.online_request_seq {
+                        self.online_searching = false;
+                        match outcome.result {
+                            Ok(items) => {
+                                self.online_results = items;
+                                self.online_error = None;
+                            }
+                            Err(error) => {
+                                self.online_results.clear();
+                                self.online_error = Some(error);
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.online_search_rx = None;
+                    self.online_searching = false;
+                    self.online_error = Some("搜索请求异常中断".to_string());
+                    changed = true;
+                }
+            }
+        }
+        if let Some(result) = self.online_download_rx.as_ref().map(|rx| rx.try_recv()) {
+            match result {
+                Ok(outcome) => {
+                    self.online_download_rx = None;
+                    self.online_downloading_id = None;
+                    match outcome.result {
+                        Ok(path) => {
+                            let path = path.to_string_lossy().into_owned();
+                            let added = self
+                                .config
+                                .current_playlist_mut()
+                                .map(|playlist| playlist.add_file(path.clone()))
+                                .unwrap_or(false);
+                            self.load_track(path.clone(), false, cx);
+                            self.save_config_quiet(cx);
+                            self.toast(
+                                ToastKind::Success,
+                                if added {
+                                    format!("已下载并加入当前播放列表：{}", outcome.title)
+                                } else {
+                                    format!("已下载：{}", outcome.title)
+                                },
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            self.toast(ToastKind::Error, format!("下载失败：{error}"), cx);
+                        }
+                    }
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.online_download_rx = None;
+                    self.online_downloading_id = None;
+                    self.toast(ToastKind::Error, "下载请求异常中断", cx);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     fn handle_completion(&mut self, cx: &mut Context<Self>) {

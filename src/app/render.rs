@@ -11,6 +11,7 @@ use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::slider::Slider;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     Disableable as _, FocusableExt as _, IconName, Selectable as _, Sizable as _, Size,
     StyledExt as _,
@@ -28,7 +29,7 @@ impl Render for AppView {
 
 impl AppView {
     fn render_root(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        div()
+        let mut root = div()
             .relative()
             .flex()
             .flex_col()
@@ -36,7 +37,11 @@ impl AppView {
             .bg(col(BG))
             .text_color(col(TEXT))
             .overflow_hidden()
-            .child(
+            .child(self.render_tab_bar(cx));
+        if self.active_tab == AppTab::Online {
+            root = root.child(self.render_online_tab(window, cx));
+        } else {
+            root = root.child(
                 div()
                     .flex()
                     .flex_col()
@@ -44,7 +49,7 @@ impl AppView {
                     .min_h_0()
                     .gap(px(5.))
                     .px_4()
-                    .pt_3()
+                    .pt_2()
                     .pb_2()
                     .child(self.render_playlist_panel(window, cx).flex_1().min_h_0())
                     .child(self.render_transport_row(cx))
@@ -52,10 +57,361 @@ impl AppView {
                     .child(self.render_speed_pitch_row(cx))
                     .child(self.render_channels_collapsible(cx))
                     .child(self.render_bottom_row(window, cx)),
-            )
-            .child(self.render_status_bar(window, cx))
+            );
+        }
+        root.child(self.render_status_bar(window, cx))
             .children(self.render_dialog_overlay(window, cx))
             .children(self.render_picker_overlay(window, cx))
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let selected = if self.active_tab == AppTab::Local { 0 } else { 1 };
+        div()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .flex_shrink_0()
+            .px_4()
+            .pt_2()
+            .child(
+                TabBar::new("main-tabs")
+                    .underline()
+                    .with_size(Size::Medium)
+                    .selected_index(selected)
+                    .child(Tab::new().label("当前内容"))
+                    .child(Tab::new().label("联网内容"))
+                    .on_click(move |index, _window, cx| {
+                        let active = if *index == 1 {
+                            AppTab::Online
+                        } else {
+                            AppTab::Local
+                        };
+                        view.update(cx, |this, cx| {
+                            if this.active_tab != active {
+                                this.active_tab = active;
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child(if self.active_tab == AppTab::Online {
+                        "MidiShow 在线曲库 · 搜索并下载 MIDI"
+                    } else {
+                        "本地播放列表与演奏控制"
+                    }),
+            )
+    }
+
+    fn render_online_tab(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let count = self.online_results.len();
+        let status_text = if self.online_searching {
+            format!("正在搜索「{}」…", self.online_query)
+        } else if let Some(error) = &self.online_error {
+            error.clone()
+        } else if self.online_query.is_empty() {
+            "输入关键词，搜索 MidiShow 在线曲库".to_string()
+        } else {
+            format!(
+                "「{}」 · 第 {} 页 · {} 条结果",
+                self.online_query, self.online_page, count
+            )
+        };
+        let status_color = if self.online_error.is_some() {
+            col(ROSE)
+        } else {
+            col(MUTED)
+        };
+        let can_prev = self.online_page > 1 && !self.online_searching;
+        let can_next = !self.online_searching && count >= 20;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .px_4()
+            .pt_2()
+            .pb_2()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.online_search_input)
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .w_full()
+                                .prefix(icon(IconName::Search, 14., col(MUTED))),
+                        ),
+                    )
+                    .child(
+                        Button::new("online-search")
+                            .with_size(Size::Medium)
+                            .shadow_xs()
+                            .primary()
+                            .icon(IconName::Search)
+                            .label(if self.online_searching { "搜索中…" } else { "搜索" })
+                            .disabled(self.online_searching)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_online_search(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.))
+                            .text_color(status_color)
+                            .child(truncate(&status_text, 96)),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new("online-prev")
+                                    .with_size(Size::Medium)
+                                    .shadow_xs()
+                                    .icon(IconName::ChevronLeft)
+                                    .label("上一页")
+                                    .disabled(!can_prev)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let page = this.online_page.saturating_sub(1);
+                                        this.search_online_page(page, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .w(px(22.))
+                                    .text_align(TextAlign::Center)
+                                    .text_size(px(10.5))
+                                    .text_color(col(MUTED))
+                                    .child(self.online_page.to_string()),
+                            )
+                            .child(
+                                Button::new("online-next")
+                                    .with_size(Size::Medium)
+                                    .shadow_xs()
+                                    .icon(IconName::ChevronRight)
+                                    .label("下一页")
+                                    .disabled(!can_next)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search_online_page(this.online_page + 1, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(self.render_online_results(cx))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.))
+                    .text_color(col(MUTED))
+                    .child("数据来源：midishow.com 曲库 · 搜索/下载经社区公开中转 API（每日额度以服务端为准）"),
+            )
+    }
+
+    fn render_online_results(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut list = div()
+            .id("online-results")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .rounded(px(CARD_RADIUS))
+            .bg(col(SURFACE))
+            .border_1()
+            .border_color(col(BORDER_SOFT));
+        if self.online_searching {
+            return list.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(icon(IconName::Search, 30., col(FAINT)))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(col(TEXT_SOFT))
+                            .child("正在搜索 MidiShow 在线曲库…"),
+                    ),
+            );
+        }
+        if let Some(error) = &self.online_error {
+            return list.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .px_6()
+                    .child(icon(IconName::Globe, 30., col(ROSE)))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("搜索失败"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(col(MUTED))
+                            .text_align(TextAlign::Center)
+                            .child(error.clone()),
+                    ),
+            );
+        }
+        if self.online_results.is_empty() {
+            let (title, description) = if self.online_query.is_empty() {
+                (
+                    "搜索 MidiShow 在线曲库",
+                    "输入曲名、作者或关键词后点击搜索，即可浏览并下载在线 MIDI。",
+                )
+            } else {
+                (
+                    "没有找到相关 MIDI",
+                    "可以尝试更短的关键词，或换一个曲名 / 作者名再搜索。",
+                )
+            };
+            return list.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .px_6()
+                    .child(icon(IconName::Globe, 34., col(FAINT)))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(col(MUTED))
+                            .text_align(TextAlign::Center)
+                            .child(description),
+                    ),
+            );
+        }
+        list.children(
+            self.online_results
+                .iter()
+                .enumerate()
+                .map(|(index, item)| self.render_online_result_row(index, item, cx)),
+        )
+    }
+
+    fn render_online_result_row(
+        &self,
+        index: usize,
+        item: &OnlineMidi,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let author = if item.author.trim().is_empty() {
+            "未知作者"
+        } else {
+            item.author.as_str()
+        };
+        let duration = if item.duration.trim().is_empty() {
+            "?"
+        } else {
+            item.duration.as_str()
+        };
+        let size = if item.size.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", item.size)
+        };
+        let meta = format!(
+            "{} · {} · {} 次下载 · {} 轨{}",
+            author, duration, item.downloads, item.tracks, size
+        );
+        let downloading = self.online_downloading_id.as_deref() == Some(item.id.as_str());
+        div()
+            .id(("online-result", index))
+            .h_flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .min_h(px(56.))
+            .border_b_1()
+            .border_color(col(BORDER_SOFT))
+            .child(
+                div()
+                    .w(px(24.))
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .text_color(col(FAINT))
+                    .child(format!("{:02}", index + 1)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT))
+                            .child(item.display_title()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(10.5))
+                            .text_color(col(MUTED))
+                            .child(meta),
+                    ),
+            )
+            .child(
+                Button::new(("online-download", index))
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .icon(IconName::ArrowDown)
+                    .label(if downloading { "下载中…" } else { "下载" })
+                    .disabled(self.online_downloading_id.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(item) = this.online_results.get(index).cloned() {
+                            this.start_online_download(&item, cx);
+                        }
+                    })),
+            )
     }
 
     // ───────────────────────── 播放列表 ─────────────────────────
@@ -1032,6 +1388,11 @@ impl AppView {
                 ToastKind::Error => col(ROSE),
             };
             (toast.message.clone(), color)
+        } else if self.active_tab == AppTab::Online {
+            (
+                "联网内容 · 搜索 MidiShow 曲库并下载 MIDI · 下载后加入当前播放列表".into(),
+                col(MUTED),
+            )
         } else if self.snapshot.status == EngineStatus::Scheduled {
             if let Some(original) = self.schedule_original_target_ms {
                 let remaining = (original - NtpClock::global().now_unix_ms()).max(0.0);

@@ -12,7 +12,8 @@ use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{
-    Disableable as _, IconName, Selectable as _, Sizable as _, Size, StyledExt as _,
+    Disableable as _, FocusableExt as _, IconName, Selectable as _, Sizable as _, Size,
+    StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -627,6 +628,38 @@ impl AppView {
             )
     }
 
+    fn render_latency_control(&self) -> Div {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(col(TEXT_SOFT))
+                    .child("延迟补偿"),
+            )
+            .child(
+                div()
+                    .w(px(108.))
+                    .child(
+                        NumberInput::new(&self.latency_input)
+                            .with_size(Size::Medium)
+                            .focus_ring(false)
+                            .w_full()
+                            .rounded(px(CONTROL_RADIUS))
+                            .border_color(col(BORDER_SOFT)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(col(MUTED))
+                    .child("ms"),
+            )
+    }
+
     fn render_speed_pitch_row(&self, cx: &mut Context<Self>) -> Div {
         let current_file = self
             .loaded_path
@@ -714,6 +747,15 @@ impl AppView {
                             ),
                     ),
             )
+            .child(self.render_latency_control())
+            .child(div().flex_1())
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(19.))
+                    .mx_1()
+                    .bg(col(BORDER)),
+            )
             .child(
                 Button::new("channels-toggle")
                     .with_size(Size::Medium)
@@ -734,10 +776,13 @@ impl AppView {
                         cx.notify();
                     })),
             )
-            .child(div().flex_1())
             .child(icon(IconName::FileText, 14., col(MUTED)))
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
                     .text_size(px(11.5))
                     .text_color(if self.midi.is_some() { col(TEXT_SOFT) } else { col(MUTED) })
                     .child(truncate(&current_file, 42)),
@@ -1047,42 +1092,6 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(TEXT_SOFT))
-                            .child("延迟补偿"),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .w(px(108.))
-                                    .child(
-                                        NumberInput::new(&self.latency_input)
-                                            .with_size(Size::Medium)
-                                            .w_full()
-                                            .rounded(px(CONTROL_RADIUS)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(col(MUTED))
-                                    .child("ms"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(16.))
-                            .mx_1()
-                            .bg(col(BORDER)),
-                    )
                     .child(
                         div()
                             .text_size(px(11.))

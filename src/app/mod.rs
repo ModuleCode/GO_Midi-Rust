@@ -2284,10 +2284,13 @@ impl AppView {
         self.toast(ToastKind::Info, "正在与 NTP 服务器同步时间…", cx);
     }
 
-    fn adjust_latency(&mut self, delta: i64, cx: &mut Context<Self>) {
+    fn adjust_latency(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
         let next = (self.config.latency_comp_ms as i64 + delta).clamp(0, 60_000) as u64;
         if next != self.config.latency_comp_ms {
             self.config.latency_comp_ms = next;
+            self.latency_input.update(cx, |state, cx| {
+                state.set_value(next.to_string(), window, cx);
+            });
             self.save_config_quiet(cx);
             cx.notify();
         }

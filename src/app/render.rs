@@ -412,8 +412,8 @@ impl AppView {
                     .icon(IconName::Check)
                     .label("已下载")
                     .disabled(true)
-                    .bg(col(MINT_DARK))
-                    .border_color(col(MINT_DARK))
+                    .bg(col(0xD3F3DF))
+                    .border_color(col(0xD3F3DF))
                     .text_color(col(MINT))
                     .into_any_element()
             } else {

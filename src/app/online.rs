@@ -211,6 +211,63 @@ pub(crate) fn download(item: &OnlineMidi, download_dir: &Path) -> Result<PathBuf
     Ok(path)
 }
 
+/// 判断在线搜索结果是否已经出现在任意播放列表中：
+/// 1. 优先匹配本应用下载时附加的 ` [MidiShow ID]` 后缀；
+/// 2. 其次比较去扩展名、去标点空白后的标题，兼容手动导入的同名文件。
+pub(crate) fn playlist_has_item<'a>(
+    files: impl Iterator<Item = &'a str>,
+    item: &OnlineMidi,
+) -> bool {
+    let wanted = title_key(&item.title);
+    let id_suffix = if item.id.trim().is_empty() {
+        None
+    } else {
+        Some(format!(" [{}]", item.id.trim()).to_lowercase())
+    };
+    for path in files {
+        let stem = Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("");
+        let stem_lower = stem.to_lowercase();
+        if id_suffix
+            .as_ref()
+            .is_some_and(|suffix| stem_lower.ends_with(suffix))
+        {
+            return true;
+        }
+        if !wanted.is_empty() && title_key(strip_numeric_bracket_suffix(stem)) == wanted {
+            return true;
+        }
+    }
+    false
+}
+
+fn title_key(title: &str) -> String {
+    let lower = title.trim().to_lowercase();
+    let trimmed = lower
+        .strip_suffix(".midi")
+        .or_else(|| lower.strip_suffix(".mid"))
+        .unwrap_or(&lower);
+    trimmed
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .collect()
+}
+
+fn strip_numeric_bracket_suffix(stem: &str) -> &str {
+    let stem = stem.trim();
+    if let Some(position) = stem.rfind(" [") {
+        let tail = &stem[position + 2..];
+        if let Some(inner) = tail.strip_suffix(']') {
+            if !inner.is_empty() && inner.chars().all(|character| character.is_ascii_digit()) {
+                return stem[..position].trim_end();
+            }
+        }
+    }
+    stem
+}
+
 fn safe_file_name(title: &str, id: &str) -> String {
     let mut name: String = title
         .chars()

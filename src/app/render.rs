@@ -357,6 +357,13 @@ impl AppView {
             author, duration, item.downloads, item.tracks, size
         );
         let downloading = self.online_downloading_id.as_deref() == Some(item.id.as_str());
+        let downloaded = super::online::playlist_has_item(
+            self.config
+                .playlists
+                .iter()
+                .flat_map(|playlist| playlist.files.iter().map(String::as_str)),
+            item,
+        );
         div()
             .id(("online-result", index))
             .h_flex()
@@ -399,7 +406,25 @@ impl AppView {
                             .child(meta),
                     ),
             )
-            .child(
+            .child(if downloaded {
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(col(MINT_DARK))
+                    .child(icon(IconName::Check, 13., col(MINT)))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(MINT))
+                            .child("已下载"),
+                    )
+                    .into_any_element()
+            } else {
                 Button::new(("online-download", index))
                     .with_size(Size::Medium)
                     .shadow_xs()
@@ -410,8 +435,9 @@ impl AppView {
                         if let Some(item) = this.online_results.get(index).cloned() {
                             this.start_online_download(&item, cx);
                         }
-                    })),
-            )
+                    }))
+                    .into_any_element()
+            })
     }
 
     // ───────────────────────── 播放列表 ─────────────────────────

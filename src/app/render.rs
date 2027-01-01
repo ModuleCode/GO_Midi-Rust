@@ -1015,7 +1015,6 @@ impl AppView {
             ),
             None => "BPM: --".into(),
         };
-        let latency = self.config.latency_comp_ms;
         div()
             .h_flex()
             .items_center()
@@ -1050,25 +1049,34 @@ impl AppView {
                     .flex_shrink_0()
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .text_color(col(MUTED))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
                             .child("延迟补偿"),
                     )
                     .child(
-                        round_button("latency-minus", IconName::Minus, 22.)
-                            .on_click(cx.listener(|this, _, _, cx| this.adjust_latency(-10, cx))),
-                    )
-                    .child(
                         div()
-                            .w(px(46.))
-                            .text_align(TextAlign::Center)
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{latency} ms")),
-                    )
-                    .child(
-                        round_button("latency-plus", IconName::Plus, 22.)
-                            .on_click(cx.listener(|this, _, _, cx| this.adjust_latency(10, cx))),
+                            .h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(108.))
+                                    .child(
+                                        NumberInput::new(&self.latency_input)
+                                            .with_size(Size::Medium)
+                                            .appearance(false)
+                                            .w_full()
+                                            .bg(col(SURFACE_3))
+                                            .rounded(px(CONTROL_RADIUS)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(col(MUTED))
+                                    .child("ms"),
+                            ),
                     )
                     .child(
                         div()

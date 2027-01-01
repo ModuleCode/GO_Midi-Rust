@@ -281,6 +281,7 @@ pub struct AppView {
     pub(crate) picker_input: Entity<InputState>,
     pub(crate) binding_input: Entity<InputState>,
     pub(crate) schedule_input: Entity<InputState>,
+    pub(crate) latency_input: Entity<InputState>,
     pub(crate) pitch_min_input: Entity<InputState>,
     pub(crate) pitch_max_input: Entity<InputState>,
     pub(crate) speed_input: Entity<InputState>,
@@ -382,6 +383,13 @@ impl AppView {
                 .max(100.0)
                 .step(0.1)
                 .default_value(format!("{:.1}", config.speed))
+        });
+        let latency_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .min(0.0)
+                .max(60_000.0)
+                .step(10.0)
+                .default_value(config.latency_comp_ms.to_string())
         });
         let mut transpose_inputs: Vec<Entity<InputState>> = Vec::new();
         for index in 0..CHANNEL_COUNT {
@@ -589,6 +597,28 @@ impl AppView {
                 }
                 InputEvent::PressEnter { .. } => {
                     let text = format!("{:.1}", this.config.speed);
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                _ => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &latency_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().to_string();
+                    if let Ok(parsed) = raw.trim().parse::<i64>() {
+                        let next = parsed.clamp(0, 60_000) as u64;
+                        if next != this.config.latency_comp_ms {
+                            this.config.latency_comp_ms = next;
+                            this.save_config_quiet(cx);
+                            cx.notify();
+                        }
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let text = this.config.latency_comp_ms.to_string();
                     input.update(cx, |state, cx| state.set_value(text, window, cx));
                 }
                 _ => {}
@@ -829,6 +859,7 @@ impl AppView {
             picker_input,
             binding_input,
             schedule_input,
+            latency_input,
             pitch_min_input,
             pitch_max_input,
             speed_input,

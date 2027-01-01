@@ -12,6 +12,7 @@ use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     Disableable as _, FocusableExt as _, IconName, Selectable as _, Sizable as _, Size,
     StyledExt as _,
@@ -698,6 +699,12 @@ impl AppView {
 
     fn render_track_row(&self, index: usize, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let title = file_stem(path);
+        let (track_number, stripped_title) = split_playlist_number(&title);
+        let display_title = if stripped_title.is_empty() {
+            title.as_str()
+        } else {
+            stripped_title
+        };
         let parent = Path::new(path)
             .parent()
             .map(|parent| parent.display().to_string())
@@ -717,7 +724,7 @@ impl AppView {
         let subtitle = format!("{}   ·   {}", truncate(&parent, 56), detail);
         let drag_payload = TrackDrag {
             from: index,
-            title: truncate(&title, 30),
+            title: truncate(display_title, 30),
             subtitle: format!("移动到第 {} 位", index + 1),
         };
         div()
@@ -780,9 +787,32 @@ impl AppView {
                             .gap(px(1.))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(truncate(&title, 60)),
+                                    .h_flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(truncate(display_title, 60)),
+                                    )
+                                    .children(track_number.map(|number| {
+                                        Tag::custom(
+                                            col(0xEFF6FF),
+                                            col(BLUE),
+                                            col(0xEFF6FF),
+                                        )
+                                        .with_size(Size::Small)
+                                        .rounded(px(6.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .flex_shrink_0()
+                                        .child(number.to_string())
+                                        .into_any_element()
+                                    })),
                             )
                             .child(
                                 div()
@@ -2121,6 +2151,21 @@ impl AppView {
 }
 
 /// 统一使用 GPUI Kit 的 `Button` 作为图标按钮，替代任何自绘按钮。
+/// 提取联网下载文件名末尾的 ` [数字]` 曲目编号，返回（编号, 去掉编号后的歌名）。
+/// 磁盘文件名保持不变，只在播放列表中改用以 Tag 形式显示。
+fn split_playlist_number(title: &str) -> (Option<&str>, &str) {
+    let trimmed = title.trim_end();
+    if let Some(open) = trimmed.rfind(" [") {
+        let tail = &trimmed[open + 2..];
+        if let Some(inner) = tail.strip_suffix(']') {
+            if !inner.is_empty() && inner.chars().all(|character| character.is_ascii_digit()) {
+                return (Some(inner), trimmed[..open].trim_end());
+            }
+        }
+    }
+    (None, trimmed)
+}
+
 fn round_button(id: impl Into<ElementId>, icon_name: IconName, _size: f32) -> Button {
     Button::new(id).with_size(Size::Medium).shadow_xs().icon(icon_name)
 }

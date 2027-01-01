@@ -628,6 +628,14 @@ impl AppView {
             )
     }
 
+    fn render_toolbar_separator() -> Div {
+        div()
+            .w(px(1.))
+            .h(px(19.))
+            .mx_1()
+            .bg(col(BORDER))
+    }
+
     fn render_latency_control(&self) -> Div {
         div()
             .h_flex()
@@ -646,10 +654,10 @@ impl AppView {
                     .child(
                         NumberInput::new(&self.latency_input)
                             .with_size(Size::Medium)
-                            .focus_ring(false)
+                            .appearance(false)
                             .w_full()
-                            .rounded(px(CONTROL_RADIUS))
-                            .border_color(col(BORDER_SOFT)),
+                            .bg(col(SURFACE_3))
+                            .rounded(px(CONTROL_RADIUS)),
                     ),
             )
             .child(
@@ -698,10 +706,7 @@ impl AppView {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .w(px(4.)),
-            )
+            .child(Self::render_toolbar_separator())
             .child(
                 div()
                     .h_flex()
@@ -747,15 +752,10 @@ impl AppView {
                             ),
                     ),
             )
+            .child(Self::render_toolbar_separator())
             .child(self.render_latency_control())
             .child(div().flex_1())
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(19.))
-                    .mx_1()
-                    .bg(col(BORDER)),
-            )
+            .child(Self::render_toolbar_separator())
             .child(
                 Button::new("channels-toggle")
                     .with_size(Size::Medium)

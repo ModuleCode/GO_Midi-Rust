@@ -276,6 +276,7 @@ pub struct AppView {
     pub(crate) midi_cache: HashMap<String, Arc<MidiFile>>,
     pub(crate) snapshot: EngineSnapshot,
     pub(crate) last_completion_seq: u64,
+    pub(crate) last_audition_error: Option<String>,
     pub(crate) ntp: NtpSnapshot,
     pub(crate) last_second: i64,
     pub(crate) windows: Vec<WindowInfo>,
@@ -879,6 +880,7 @@ impl AppView {
             midi_cache: HashMap::new(),
             snapshot: EngineSnapshot::default(),
             last_completion_seq: 0,
+            last_audition_error: None,
             ntp: ntp.snapshot(),
             last_second: (ntp.now_unix_ms() / 1000.0) as i64,
             windows: std::mem::take(&mut windows),
@@ -1194,6 +1196,19 @@ impl AppView {
             self.snapshot = snapshot;
         }
 
+        let audition_error = self.snapshot.audition_error.clone();
+        if audition_error != self.last_audition_error {
+            self.last_audition_error = audition_error.clone();
+            if let Some(error) = audition_error {
+                self.toast(
+                    ToastKind::Error,
+                    format!("试听模式开启失败：{error}"),
+                    cx,
+                );
+            }
+            redraw = true;
+        }
+
         // GPUI Kit Slider 是进度显示与拖动的唯一来源：播放线程前进时同步滑块值。
         let duration = self
             .midi
@@ -1500,6 +1515,30 @@ impl AppView {
     }
 
     // ───────────────────────── 播放与曲目 ─────────────────────────
+
+    fn toggle_audition_mode(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.snapshot.audition;
+        let was_active = self.snapshot.status != EngineStatus::Idle;
+        if was_active {
+            self.engine.stop();
+        }
+        self.engine.set_audition_mode(enabled);
+        self.snapshot = self.engine.snapshot();
+        if enabled {
+            self.toast(
+                ToastKind::Info,
+                if was_active {
+                    "已开启试听模式并停止当前演奏 · 点击播放即可试听（不向游戏发送按键）"
+                } else {
+                    "试听模式已开启 · 点击播放即可通过内置 MIDI 播放器试听（不向游戏发送按键）"
+                },
+                cx,
+            );
+        } else {
+            self.toast(ToastKind::Info, "试听模式已关闭 · 已恢复正常按键演奏", cx);
+        }
+        cx.notify();
+    }
 
     pub fn toggle_playback_click(&mut self, cx: &mut Context<Self>) {
         if self.midi.is_none() {

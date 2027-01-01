@@ -1,3 +1,4 @@
+mod audition;
 pub mod config;
 pub mod engine;
 pub mod hotkey;

@@ -834,6 +834,12 @@ impl AppView {
         } else {
             Button::new("decompose-toggle").with_size(Size::Medium).shadow_xs()
         };
+        let audition_active = self.snapshot.audition;
+        let audition_button = if audition_active {
+            Button::new("audition-toggle").with_size(Size::Medium).shadow_xs().primary()
+        } else {
+            Button::new("audition-toggle").with_size(Size::Medium).shadow_xs()
+        };
         div()
             .h_flex()
             .items_center()
@@ -888,6 +894,17 @@ impl AppView {
                         let next = !this.config.decompose;
                         this.toggle_decompose(next, cx)
                     })),
+            )
+            .child(
+                audition_button
+                    .icon(IconName::Mic)
+                    .label("试听模式")
+                    .tooltip(if audition_active {
+                        "关闭试听模式，恢复正常按键演奏"
+                    } else {
+                        "通过内置 MIDI 播放器试听所选曲目，不向游戏发送按键"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
             )
             .child(div().flex_1())
             .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
@@ -1425,6 +1442,15 @@ impl AppView {
             } else {
                 ("定时播放已设定，等待开始".into(), col(AMBER))
             }
+        } else if self.snapshot.audition {
+            let text = if self.snapshot.status == EngineStatus::Playing {
+                "试听模式 · 正在通过内置 MIDI 播放器试听所选 MIDI（不向游戏发送按键）"
+            } else if self.snapshot.status == EngineStatus::Paused {
+                "试听模式 · 已暂停 · 点击继续试听（不向游戏发送按键）"
+            } else {
+                "试听模式 · 点击播放试听所选 MIDI（不向游戏发送按键）"
+            };
+            (text.into(), col(GREEN))
         } else {
             (
                 "就绪 · 导入 MIDI 后选择游戏窗口与「燕云十六声」键位，即可自动演奏 · 右键进度条设置 AB 循环"

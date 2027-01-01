@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::audition::MidiOutput;
 use super::keymap::KeyMap;
 use super::midi::MidiFile;
 use super::ntp::NtpClock;
@@ -84,11 +85,23 @@ pub struct EngineSnapshot {
     pub loop_b: Option<f64>,
     pub schedule_target_unix_ms: Option<f64>,
     pub loaded_name: Option<String>,
+    pub audition: bool,
+    pub audition_error: Option<String>,
 }
 
 struct Schedule {
     /// 已经按延迟补偿提前后的 NTP/系统时间（Unix 毫秒）。
     effective_target_unix_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AuditionEvent {
+    time: f64,
+    is_on: bool,
+    pitch: u8,
+    channel: u8,
+    velocity: u8,
+    program: u8,
 }
 
 struct State {
@@ -113,6 +126,10 @@ struct State {
     completion_seq: u64,
     /// `(vk, target_hwnd)` → 活跃引用计数，语义与原版一致。
     active_keys: HashMap<(u16, isize), u32>,
+    audition: bool,
+    audition_events: Vec<AuditionEvent>,
+    audition_next_idx: usize,
+    audition_error: Option<String>,
 }
 
 impl State {
@@ -138,6 +155,10 @@ impl State {
             schedule: None,
             completion_seq: 0,
             active_keys: HashMap::new(),
+            audition: false,
+            audition_events: Vec::new(),
+            audition_next_idx: 0,
+            audition_error: None,
         }
     }
 }
@@ -185,6 +206,7 @@ impl Engine {
         state.plan_dirty = true;
         state.release_pending = true;
         state.seek_requested = true;
+        state.audition_error = None;
         self.shared.cv.notify_all();
     }
 
@@ -203,6 +225,9 @@ impl Engine {
         state.release_pending = true;
         state.seek_requested = true;
         state.plan_dirty = false;
+        state.audition_events.clear();
+        state.audition_next_idx = 0;
+        state.audition_error = None;
         self.shared.cv.notify_all();
     }
 
@@ -333,6 +358,21 @@ impl Engine {
         self.shared.cv.notify_all();
     }
 
+    /// 切换「试听模式」：开启时引擎把原始 MIDI 音符送到 Windows 内置 MIDI
+    /// 合成器，不再向任何游戏窗口发送模拟按键。
+    pub fn set_audition_mode(&self, enabled: bool) {
+        let mut state = self.lock();
+        if state.audition == enabled {
+            return;
+        }
+        state.audition = enabled;
+        state.audition_error = None;
+        state.plan_dirty = true;
+        state.release_pending = true;
+        state.seek_requested = true;
+        self.shared.cv.notify_all();
+    }
+
     /// 设置 AB 循环点。两个都为 `None` 时清除；启用循环由调用方决定是否播放。
     pub fn set_loop_points(&self, a: Option<f64>, b: Option<f64>) {
         let mut state = self.lock();
@@ -362,6 +402,7 @@ impl Engine {
         }
         state.current_time = 0.0;
         state.next_event_idx = 0;
+        state.audition_next_idx = 0;
         state.seek_requested = true;
         state.release_pending = true;
         state.status = EngineStatus::Scheduled;
@@ -398,6 +439,8 @@ impl Engine {
                 .as_ref()
                 .map(|schedule| schedule.effective_target_unix_ms),
             loaded_name: state.midi.as_ref().map(|midi| midi.name.clone()),
+            audition: state.audition,
+            audition_error: state.audition_error.clone(),
         }
     }
 
@@ -439,6 +482,49 @@ impl Drop for Engine {
     }
 }
 
+struct AuditionOutput {
+    device: MidiOutput,
+    last_program: [Option<u8>; 16],
+}
+
+impl AuditionOutput {
+    fn open() -> Result<Self, String> {
+        let device = MidiOutput::open()?;
+        Ok(Self {
+            device,
+            last_program: [None; 16],
+        })
+    }
+
+    fn reset(&mut self) {
+        self.device.reset();
+        self.last_program = [None; 16];
+    }
+
+    fn send_event(&mut self, event: AuditionEvent) -> bool {
+        let channel = event.channel & 0x0F;
+        if event.is_on {
+            let program = event.program & 0x7F;
+            if self.last_program[channel as usize] != Some(program) {
+                let message = 0xC0 | channel as u32 | ((program as u32) << 8);
+                if !self.device.send(message) {
+                    return false;
+                }
+                self.last_program[channel as usize] = Some(program);
+            }
+            self.device.send(
+                0x90 | channel as u32
+                    | ((event.pitch & 0x7F) as u32) << 8
+                    | ((event.velocity & 0x7F) as u32) << 16,
+            )
+        } else {
+            self.device.send(
+                0x80 | channel as u32 | (((event.pitch & 0x7F) as u32) << 8),
+            )
+        }
+    }
+}
+
 fn worker_main(shared: Arc<Shared>) {
     platform::boost_playback_thread();
     let simulator = if cfg!(test) {
@@ -451,6 +537,7 @@ fn worker_main(shared: Arc<Shared>) {
         .lock()
         .unwrap_or_else(|lock| lock.into_inner());
     let mut last_tick = Instant::now();
+    let mut audition_output: Option<AuditionOutput> = None;
 
     loop {
         if !state.running {
@@ -458,6 +545,7 @@ fn worker_main(shared: Arc<Shared>) {
             drop(state);
             simulator.release_keys(&keys);
             simulator.release_safety_modifiers();
+            drop(audition_output.take());
             break;
         }
 
@@ -468,11 +556,35 @@ fn worker_main(shared: Arc<Shared>) {
             drop(state);
             simulator.release_keys(&keys);
             simulator.release_safety_modifiers();
+            if let Some(output) = audition_output.as_mut() {
+                output.reset();
+            }
             state = shared
                 .state
                 .lock()
                 .unwrap_or_else(|lock| lock.into_inner());
             last_tick = Instant::now();
+        }
+
+        if state.audition && audition_output.is_none() {
+            match AuditionOutput::open() {
+                Ok(output) => {
+                    audition_output = Some(output);
+                    state.audition_error = None;
+                }
+                Err(error) => {
+                    state.audition = false;
+                    state.audition_error = Some(error);
+                    state.status = EngineStatus::Idle;
+                    state.plan_dirty = true;
+                    state.release_pending = true;
+                    state.seek_requested = true;
+                    shared.cv.notify_all();
+                    continue;
+                }
+            }
+        } else if !state.audition && audition_output.is_some() {
+            drop(audition_output.take());
         }
 
         if state.plan_dirty {
@@ -484,6 +596,8 @@ fn worker_main(shared: Arc<Shared>) {
         if state.seek_requested {
             state.seek_requested = false;
             state.next_event_idx = lower_bound(&state.events, state.current_time);
+            state.audition_next_idx =
+                lower_bound_audition(&state.audition_events, state.current_time);
             last_tick = Instant::now();
         }
 
@@ -499,6 +613,7 @@ fn worker_main(shared: Arc<Shared>) {
                 state.status = EngineStatus::Playing;
                 state.current_time = 0.0;
                 state.next_event_idx = 0;
+                state.audition_next_idx = 0;
                 last_tick = Instant::now();
                 // 掉入下方 Playing 分支，在目标时刻立即触发起始音符。
             } else {
@@ -532,6 +647,7 @@ fn worker_main(shared: Arc<Shared>) {
             if b > a && state.current_time >= b {
                 state.current_time = a;
                 state.next_event_idx = lower_bound(&state.events, a);
+                state.audition_next_idx = lower_bound_audition(&state.audition_events, a);
                 state.release_pending = true;
                 last_tick = Instant::now();
                 continue;
@@ -539,33 +655,45 @@ fn worker_main(shared: Arc<Shared>) {
         }
 
         let mut batch: Vec<KeyEvent> = Vec::new();
-        while state.next_event_idx < state.events.len() {
-            let event = state.events[state.next_event_idx];
-            if event.time > state.current_time {
-                break;
-            }
-            batch.push(KeyEvent {
-                is_on: event.is_on,
-                mapping: event.mapping,
-                target_hwnd: event.target_hwnd,
-            });
-            if event.is_on {
-                *state
-                    .active_keys
-                    .entry((event.mapping.vk, event.target_hwnd))
-                    .or_insert(0) += 1;
-            } else if let Some(count) = state
-                .active_keys
-                .get_mut(&(event.mapping.vk, event.target_hwnd))
-            {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    state
-                        .active_keys
-                        .remove(&(event.mapping.vk, event.target_hwnd));
+        let mut audition_batch: Vec<AuditionEvent> = Vec::new();
+        if state.audition {
+            while state.audition_next_idx < state.audition_events.len() {
+                let event = state.audition_events[state.audition_next_idx];
+                if event.time > state.current_time {
+                    break;
                 }
+                audition_batch.push(event);
+                state.audition_next_idx += 1;
             }
-            state.next_event_idx += 1;
+        } else {
+            while state.next_event_idx < state.events.len() {
+                let event = state.events[state.next_event_idx];
+                if event.time > state.current_time {
+                    break;
+                }
+                batch.push(KeyEvent {
+                    is_on: event.is_on,
+                    mapping: event.mapping,
+                    target_hwnd: event.target_hwnd,
+                });
+                if event.is_on {
+                    *state
+                        .active_keys
+                        .entry((event.mapping.vk, event.target_hwnd))
+                        .or_insert(0) += 1;
+                } else if let Some(count) = state
+                    .active_keys
+                    .get_mut(&(event.mapping.vk, event.target_hwnd))
+                {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        state
+                            .active_keys
+                            .remove(&(event.mapping.vk, event.target_hwnd));
+                    }
+                }
+                state.next_event_idx += 1;
+            }
         }
 
         let mut completed = false;
@@ -586,6 +714,13 @@ fn worker_main(shared: Arc<Shared>) {
 
         if !batch.is_empty() {
             simulator.send_key_events(&batch);
+        }
+        if let Some(output) = audition_output.as_mut() {
+            for event in audition_batch {
+                if !output.send_event(event) {
+                    break;
+                }
+            }
         }
 
         // 自然结束：回到循环顶部，release_pending 会安全释放所有仍按住的键。
@@ -647,23 +782,76 @@ fn lower_bound(events: &[PlannedEvent], time: f64) -> usize {
     events.partition_point(|event| event.time < time)
 }
 
+fn lower_bound_audition(events: &[AuditionEvent], time: f64) -> usize {
+    events.partition_point(|event| event.time < time)
+}
+
+fn build_audition_events(midi: &MidiFile) -> Vec<AuditionEvent> {
+    let mut events = Vec::with_capacity(midi.total_notes.saturating_mul(2));
+    for note in midi.notes_sorted() {
+        if note.duration <= 0.0 || note.velocity == 0 {
+            continue;
+        }
+        events.push(AuditionEvent {
+            time: note.start_s,
+            is_on: true,
+            pitch: note.pitch,
+            channel: note.channel,
+            velocity: note.velocity,
+            program: note.program,
+        });
+        events.push(AuditionEvent {
+            time: note.end_s(),
+            is_on: false,
+            pitch: note.pitch,
+            channel: note.channel,
+            velocity: 0,
+            program: note.program,
+        });
+    }
+    events.sort_by(|left, right| {
+        left.time
+            .total_cmp(&right.time)
+            .then_with(|| left.is_on.cmp(&right.is_on))
+            .then_with(|| left.channel.cmp(&right.channel))
+            .then_with(|| left.pitch.cmp(&right.pitch))
+    });
+    events
+}
+
 fn rebuild_plan(state: &mut State) {
     if let Some(midi) = state.midi.clone() {
         let report = plan_events(midi.as_ref(), &state.keymap, &state.channels, &state.options);
         state.summary = PlanSummary::from_report(&report);
         state.events = report.events;
+        if state.audition {
+            state.audition_events = build_audition_events(midi.as_ref());
+        } else {
+            state.audition_events.clear();
+        }
     } else {
         state.summary = PlanSummary::default();
         state.events.clear();
+        state.audition_events.clear();
     }
     state.next_event_idx = lower_bound(&state.events, state.current_time);
+    state.audition_next_idx =
+        lower_bound_audition(&state.audition_events, state.current_time);
 }
 
 fn next_wait(state: &State) -> Duration {
     let speed = state.speed.max(0.1);
     let mut remaining_s = MAX_TICK.as_secs_f64() * speed;
-    if let Some(next) = state.events.get(state.next_event_idx) {
-        remaining_s = remaining_s.min((next.time - state.current_time).max(0.0));
+    let next_event_time = if state.audition {
+        state
+            .audition_events
+            .get(state.audition_next_idx)
+            .map(|event| event.time)
+    } else {
+        state.events.get(state.next_event_idx).map(|event| event.time)
+    };
+    if let Some(next) = next_event_time {
+        remaining_s = remaining_s.min((next - state.current_time).max(0.0));
     }
     if let (Some(a), Some(b)) = (state.loop_a, state.loop_b) {
         if b > a {

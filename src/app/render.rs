@@ -1154,6 +1154,35 @@ impl AppView {
     }
 
     fn render_speed_pitch_row(&self, cx: &mut Context<Self>) -> Div {
+        let now_ms = NtpClock::global().now_unix_ms();
+        let (ntp_dot, ntp_text, ntp_bg, ntp_fg) = if self.ntp.synced {
+            (
+                col(GREEN),
+                format!("NTP {}", format_local_time(now_ms, "%H:%M:%S")),
+                col(GREEN_DARK).opacity(0.65),
+                col(GREEN),
+            )
+        } else if self.ntp.syncing {
+            (
+                col(AMBER),
+                "NTP 同步中…".into(),
+                col(AMBER_DARK).opacity(0.7),
+                col(AMBER),
+            )
+        } else {
+            (
+                col(FAINT),
+                "NTP 未同步".into(),
+                col(SURFACE_2),
+                col(MUTED),
+            )
+        };
+        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
+        let toggle_schedule = if scheduled {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
+        } else {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
+        };
         let current_file = self
             .loaded_path
             .as_deref()
@@ -1166,52 +1195,35 @@ impl AppView {
             .h(px(34.))
             .flex_shrink_0()
             .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(34.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(TEXT_SOFT))
-                            .child("目标音域"),
-                    )
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .child(
-                                NumberInput::new(&self.pitch_min_input)
-                                    .with_size(Size::Medium)
-                                    .appearance(false)
-                                    .w_full()
-                                    .bg(col(SURFACE_3))
-                                    .rounded(px(CONTROL_RADIUS)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(16.))
-                            .text_color(col(FAINT))
-                            .child("↔"),
-                    )
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .child(
-                                NumberInput::new(&self.pitch_max_input)
-                                    .with_size(Size::Medium)
-                                    .appearance(false)
-                                    .w_full()
-                                    .bg(col(SURFACE_3))
-                                    .rounded(px(CONTROL_RADIUS)),
-                            ),
-                    ),
+                Button::new("ntp-chip")
+                    .with_size(Size::Medium).shadow_xs()
+                    .ghost().shadow_xs()
+                    .icon(IconName::RefreshCw)
+                    .label(ntp_text)
+                    .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
             )
-            .child(Self::render_toolbar_separator())
-            .child(self.render_latency_control())
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(20.))
+                    .mx_1()
+                    .bg(col(BORDER)),
+            )
+            .child(small_caps("定时", col(MUTED)))
+            .child(
+                div().w(px(108.)).child(
+                    Input::new(&self.schedule_input)
+                        .with_size(Size::Medium).shadow_xs()
+                        .prefix(icon(IconName::Calendar, 13., col(MUTED))),
+                ),
+            )
+            .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
+                if this.snapshot.status == EngineStatus::Scheduled {
+                    this.cancel_schedule(cx)
+                } else {
+                    this.schedule_from_input(cx)
+                }
+            })))
             .child(div().flex_1())
             .child(Self::render_toolbar_separator())
             .child(
@@ -1394,37 +1406,7 @@ impl AppView {
             )
     }
 
-    fn render_bottom_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let now_ms = NtpClock::global().now_unix_ms();
-        let (ntp_dot, ntp_text, ntp_bg, ntp_fg) = if self.ntp.synced {
-            (
-                col(GREEN),
-                format!("NTP {}", format_local_time(now_ms, "%H:%M:%S")),
-                col(GREEN_DARK).opacity(0.65),
-                col(GREEN),
-            )
-        } else if self.ntp.syncing {
-            (
-                col(AMBER),
-                "NTP 同步中…".into(),
-                col(AMBER_DARK).opacity(0.7),
-                col(AMBER),
-            )
-        } else {
-            (
-                col(FAINT),
-                "NTP 未同步".into(),
-                col(SURFACE_2),
-                col(MUTED),
-            )
-        };
-        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
-        let toggle_schedule = if scheduled {
-            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
-        } else {
-            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
-        };
-        let _ = window;
+    fn render_bottom_row(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         div()
             .h_flex()
             .items_center()
@@ -1460,37 +1442,53 @@ impl AppView {
                     .text_color(col(MUTED))
                     .child(truncate(&self.config.keymap_name, 22)),
             )
-            .child(div().flex_1())
-            .child(
-                Button::new("ntp-chip")
-                    .with_size(Size::Medium).shadow_xs()
-                    .ghost().shadow_xs()
-                    .icon(IconName::RefreshCw)
-                    .label(ntp_text)
-                    .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
-            )
             .child(
                 div()
-                    .w(px(1.))
-                    .h(px(20.))
-                    .mx_1()
-                    .bg(col(BORDER)),
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(34.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("目标音域"),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .child(
+                                NumberInput::new(&self.pitch_min_input)
+                                    .with_size(Size::Medium)
+                                    .appearance(false)
+                                    .w_full()
+                                    .bg(col(SURFACE_3))
+                                    .rounded(px(CONTROL_RADIUS)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .text_color(col(FAINT))
+                            .child("↔"),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .child(
+                                NumberInput::new(&self.pitch_max_input)
+                                    .with_size(Size::Medium)
+                                    .appearance(false)
+                                    .w_full()
+                                    .bg(col(SURFACE_3))
+                                    .rounded(px(CONTROL_RADIUS)),
+                            ),
+                    ),
             )
-            .child(small_caps("定时", col(MUTED)))
-            .child(
-                div().w(px(108.)).child(
-                    Input::new(&self.schedule_input)
-                        .with_size(Size::Medium).shadow_xs()
-                        .prefix(icon(IconName::Calendar, 13., col(MUTED))),
-                ),
-            )
-            .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
-                if this.snapshot.status == EngineStatus::Scheduled {
-                    this.cancel_schedule(cx)
-                } else {
-                    this.schedule_from_input(cx)
-                }
-            })))
+            .child(Self::render_toolbar_separator())
+            .child(self.render_latency_control())
     }
 
     fn render_status_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {

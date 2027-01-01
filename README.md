@@ -413,6 +413,7 @@ GO_Midi-Rust/（仓库根目录）
 - 新增 `playable_track_indices()`（筛掉 `note_count == 0` 的空音轨）、`visible_channel_count()`、`active_channels()` 与 `sync_channels_for_midi()`：每次加载另一首曲目时，通道 0 设 `track=None`，其余通道设到对应的非空音轨索引；重复载入同一首不重置。**只有当前 N+1 个可见通道送入 Engine**，窗口/移调/启用状态仍按通道槽位保存。
 - 通道配置数组只增不减：曲目变短时多余通道仅隐藏、不参与本次播放，切回较长曲目时复用原先的窗口/移调等设置；需要新槽位时默认停用并继承通道 1 的目标窗口。配置文件原先固定 8 个 `[Channel_N]` 的限制已取消：解析时会读取文件中任意数量的 Channel 段（上限保护 4096），保存时也不再 `.take(8)`；`sanitize` 只保证至少有 1 个通道。对应新增配置测试 `config_roundtrips_more_than_eight_dynamic_channels`。
 - 动态通道新增时通过 `ensure_channel_controls(window, cx)` 补齐该通道的 `Combobox`（窗口/音轨）、移调 `NumberInput` 及事件订阅，`poll_runtime` 每轮先补齐控件再同步选项。展开区最高 `168px` 并启用 `overflow_y_scroll`，通道超过 8 个（4 行）时可在区域内纵向滚动，避免挤掉下方功能。
+- 通道网格始终按两列等宽排布：通道数为奇数时，最后一行只在左列显示最后一个通道，并在行末补一个透明占位项，避免该通道的 `flex_1()` 拉满整行。
 - 调试版真实窗口验证：载入 `星河练习曲.mid`（5 条 MIDI 轨道，其中第 1 条为空轨、4 条可播放）展开后显示 5 个通道：通道 1 全部音轨，通道 2–5 分别绑定真实音轨 02–05；载入 `DNF 迷妄之塔 Illusiontower (Full Version) [75166].mid`（14 条 MIDI 轨道、10 条可播放）显示 11 个通道，通道 2 起映射真实音轨 04、05、…、14；配置文件自动扩展为 `[Channel_0]`…`[Channel_10]`，track 为 `-1` + `3,4,5,6,7,8,9,10,12,13`。展开视图截图见下。
 - **39 项单元测试全部通过**。
 

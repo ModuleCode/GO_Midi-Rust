@@ -1264,15 +1264,18 @@ impl AppView {
         let rows = (0..channel_count)
             .step_by(2)
             .map(|start| {
-                div()
+                let end = (start + 2).min(channel_count);
+                let mut row = div()
                     .h_flex()
                     .items_stretch()
                     .gap_2()
                     .w_full()
-                    .children(
-                        (start..(start + 2).min(channel_count))
-                            .map(|index| self.render_channel_bar(index, cx)),
-                    )
+                    .children((start..end).map(|index| self.render_channel_bar(index, cx)));
+                if end - start < 2 {
+                    // 单个通道仍占半行：补一个透明占位项，避免 flex_1 把它拉成整行。
+                    row = row.child(div().flex_1());
+                }
+                row
             })
             .collect::<Vec<_>>();
         div()

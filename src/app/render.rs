@@ -10,6 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::input::{Input, NumberInput};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
@@ -365,6 +366,18 @@ impl AppView {
                 .flat_map(|playlist| playlist.files.iter().map(String::as_str)),
             item,
         );
+        let view = cx.entity();
+        let playlist_choices: Vec<(usize, String, usize)> = self
+            .config
+            .playlists
+            .iter()
+            .enumerate()
+            .map(|(playlist_index, playlist)| {
+                (playlist_index, playlist.name.clone(), playlist.files.len())
+            })
+            .collect();
+        let current_playlist = self.config.current_playlist;
+        let menu_item = item.clone();
         div()
             .id(("online-result", index))
             .h_flex()
@@ -424,11 +437,28 @@ impl AppView {
                     .icon(IconName::ArrowDown)
                     .label(if downloading { "下载中…" } else { "下载" })
                     .disabled(self.online_downloading_id.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(item) = this.online_results.get(index).cloned() {
-                            this.start_online_download(&item, cx);
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        let mut menu = menu
+                            .min_w(px(220.))
+                            .max_w(px(360.))
+                            .label("下载到播放列表")
+                            .separator();
+                        for (playlist_index, playlist_name, count) in &playlist_choices {
+                            let view = view.clone();
+                            let item = menu_item.clone();
+                            let target = *playlist_index;
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("{}  ·  {} 首", playlist_name, count))
+                                    .checked(target == current_playlist)
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.start_online_download(&item, target, cx);
+                                        });
+                                    }),
+                            );
                         }
-                    }))
+                        menu
+                    })
                     .into_any_element()
             })
     }

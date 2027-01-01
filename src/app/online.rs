@@ -75,6 +75,8 @@ pub(crate) struct SearchOutcome {
 pub(crate) struct DownloadOutcome {
     pub(crate) id: String,
     pub(crate) title: String,
+    pub(crate) playlist_index: usize,
+    pub(crate) playlist_name: String,
     pub(crate) result: Result<PathBuf, String>,
 }
 

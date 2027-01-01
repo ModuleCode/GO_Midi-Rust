@@ -1332,10 +1332,24 @@ impl AppView {
         cx.notify();
     }
 
-    fn start_online_download(&mut self, item: &OnlineMidi, cx: &mut Context<Self>) {
+    fn start_online_download(
+        &mut self,
+        item: &OnlineMidi,
+        playlist_index: usize,
+        cx: &mut Context<Self>,
+    ) {
         if self.online_downloading_id.is_some() {
             return;
         }
+        let Some(playlist_name) = self
+            .config
+            .playlists
+            .get(playlist_index)
+            .map(|playlist| playlist.name.clone())
+        else {
+            self.toast(ToastKind::Warning, "目标播放列表不存在", cx);
+            return;
+        };
         let id = item.id.clone();
         let title = item.display_title();
         let item = item.clone();
@@ -1353,6 +1367,8 @@ impl AppView {
             let _ = sender.send(DownloadOutcome {
                 id: item.id,
                 title,
+                playlist_index,
+                playlist_name,
                 result,
             });
         });
@@ -1397,22 +1413,57 @@ impl AppView {
                     match outcome.result {
                         Ok(path) => {
                             let path = path.to_string_lossy().into_owned();
-                            let added = self
+                            let target_index = self
                                 .config
-                                .current_playlist_mut()
-                                .map(|playlist| playlist.add_file(path.clone()))
-                                .unwrap_or(false);
-                            self.load_track(path.clone(), false, cx);
-                            self.save_config_quiet(cx);
-                            self.toast(
-                                ToastKind::Success,
-                                if added {
-                                    format!("已下载并加入当前播放列表：{}", outcome.title)
+                                .playlists
+                                .get(outcome.playlist_index)
+                                .filter(|playlist| playlist.name == outcome.playlist_name)
+                                .map(|_| outcome.playlist_index)
+                                .or_else(|| {
+                                    self.config
+                                        .playlists
+                                        .iter()
+                                        .position(|playlist| playlist.name == outcome.playlist_name)
+                                });
+                            if let Some(target_index) = target_index {
+                                let added = self.config.playlists[target_index]
+                                    .add_file(path.clone());
+                                if target_index == self.config.current_playlist {
+                                    self.load_track(path.clone(), false, cx);
+                                    self.save_config_quiet(cx);
+                                    self.toast(
+                                        ToastKind::Success,
+                                        if added {
+                                            format!(
+                                                "已下载并加入当前播放列表：{}",
+                                                outcome.title
+                                            )
+                                        } else {
+                                            format!("已下载：{}", outcome.title)
+                                        },
+                                        cx,
+                                    );
                                 } else {
-                                    format!("已下载：{}", outcome.title)
-                                },
-                                cx,
-                            );
+                                    self.save_config_quiet(cx);
+                                    self.toast(
+                                        ToastKind::Success,
+                                        format!(
+                                            "已下载到播放列表「{}」：{}",
+                                            outcome.playlist_name, outcome.title
+                                        ),
+                                        cx,
+                                    );
+                                }
+                            } else {
+                                self.toast(
+                                    ToastKind::Error,
+                                    format!(
+                                        "下载完成，但目标播放列表「{}」已不存在；文件保存在 {}",
+                                        outcome.playlist_name, path
+                                    ),
+                                    cx,
+                                );
+                            }
                         }
                         Err(error) => {
                             self.toast(ToastKind::Error, format!("下载失败：{error}"), cx);

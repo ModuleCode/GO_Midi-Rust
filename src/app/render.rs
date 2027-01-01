@@ -359,13 +359,7 @@ impl AppView {
             author, duration, item.downloads, item.tracks, size
         );
         let downloading = self.online_downloading_id.as_deref() == Some(item.id.as_str());
-        let downloaded = super::online::playlist_has_item(
-            self.config
-                .playlists
-                .iter()
-                .flat_map(|playlist| playlist.files.iter().map(String::as_str)),
-            item,
-        );
+        let downloaded = self.find_online_item_location(item).is_some();
         let view = cx.entity();
         let playlist_choices: Vec<(usize, String, usize)> = self
             .config
@@ -421,14 +415,18 @@ impl AppView {
                     ),
             )
             .child(if downloaded {
+                let jump_item = item.clone();
                 Button::new(("online-downloaded", index))
                     .with_size(Size::Medium)
                     .icon(IconName::Check)
                     .label("已下载")
-                    .disabled(true)
+                    .tooltip("点击跳到所在播放列表并选中这首曲目")
                     .bg(col(0xD3F3DF))
                     .border_color(col(0xD3F3DF))
                     .text_color(col(MINT))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.jump_to_downloaded_track(&jump_item, window, cx);
+                    }))
                     .into_any_element()
             } else {
                 Button::new(("online-download", index))
@@ -719,6 +717,7 @@ impl AppView {
                             .gap(px(3.))
                             .p_2()
                             .overflow_y_scroll()
+                            .track_scroll(&self.track_scroll)
                             .children(filtered.iter().map(|(index, path)| {
                                 self.render_track_row(*index, path, cx)
                             }))

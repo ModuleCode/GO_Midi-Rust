@@ -217,36 +217,40 @@ pub(crate) fn download(item: &OnlineMidi, download_dir: &Path) -> Result<PathBuf
 /// 1. 优先匹配本应用下载时附加的 ` [MidiShow ID]` 后缀；
 /// 2. 其次比较去扩展名、去标点空白后的标题，兼容手动导入的同名文件。
 pub(crate) fn playlist_has_item<'a>(
-    files: impl Iterator<Item = &'a str>,
+    mut files: impl Iterator<Item = &'a str>,
     item: &OnlineMidi,
 ) -> bool {
+    files.any(|path| {
+        let stem = Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("");
+        playlist_file_matches(stem, item)
+    })
+}
+
+/// 判断一个文件名（不含扩展名）是否对应当前在线搜索结果。
+/// 带数字编号的文件只按 MidiShow ID 精确匹配；只有无编号的手动导入文件
+/// 才允许使用归一化标题作为回退。
+pub(crate) fn playlist_file_matches(stem: &str, item: &OnlineMidi) -> bool {
     let wanted = title_key(&item.title);
     let id_suffix = if item.id.trim().is_empty() {
         None
     } else {
         Some(format!(" [{}]", item.id.trim()).to_lowercase())
     };
-    for path in files {
-        let stem = Path::new(path)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("");
-        let stem_lower = stem.to_lowercase();
-        if let Some(suffix) = &id_suffix {
-            if stem_lower.ends_with(suffix) {
-                return true;
-            }
-        }
-        // 文件带数字编号但编号与当前结果不同，说明是另一首同名曲目；
-        // 此时不能回退到标题比较，否则会把不同 MidiShow 曲目误标为已下载。
-        if numeric_bracket_suffix(stem).is_some() {
-            continue;
-        }
-        if !wanted.is_empty() && title_key(stem) == wanted {
+    let stem_lower = stem.to_lowercase();
+    if let Some(suffix) = &id_suffix {
+        if stem_lower.ends_with(suffix) {
             return true;
         }
     }
-    false
+    // 文件带数字编号但编号与当前结果不同，说明是另一首同名曲目；
+    // 此时不能回退到标题比较，否则会把不同 MidiShow 曲目误标为已下载。
+    if numeric_bracket_suffix(stem).is_some() {
+        return false;
+    }
+    !wanted.is_empty() && title_key(stem) == wanted
 }
 
 fn title_key(title: &str) -> String {

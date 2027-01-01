@@ -273,6 +273,7 @@ pub struct AppView {
     pub(crate) midi: Option<Arc<MidiFile>>,
     pub(crate) loaded_path: Option<String>,
     pub(crate) selected_track: Option<usize>,
+    pub(crate) track_scroll: ScrollHandle,
     pub(crate) midi_cache: HashMap<String, Arc<MidiFile>>,
     pub(crate) snapshot: EngineSnapshot,
     pub(crate) last_completion_seq: u64,
@@ -877,6 +878,7 @@ impl AppView {
             midi: None,
             loaded_path: None,
             selected_track: None,
+            track_scroll: ScrollHandle::new(),
             midi_cache: HashMap::new(),
             snapshot: EngineSnapshot::default(),
             last_completion_seq: 0,
@@ -1751,6 +1753,43 @@ impl AppView {
             .files
             .iter()
             .position(|file| file == loaded)
+    }
+
+    fn find_online_item_location(&self, item: &OnlineMidi) -> Option<(usize, usize)> {
+        for (playlist_index, playlist) in self.config.playlists.iter().enumerate() {
+            for (track_index, path) in playlist.files.iter().enumerate() {
+                let stem = Path::new(path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("");
+                if online::playlist_file_matches(stem, item) {
+                    return Some((playlist_index, track_index));
+                }
+            }
+        }
+        None
+    }
+
+    /// 点击「✓ 已下载」：切回当前内容、跳到所在播放列表，并选中/载入该曲目。
+    fn jump_to_downloaded_track(
+        &mut self,
+        item: &OnlineMidi,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((playlist_index, track_index)) = self.find_online_item_location(item) else {
+            self.toast(
+                ToastKind::Warning,
+                "未在播放列表中找到这首已下载的曲目",
+                cx,
+            );
+            return;
+        };
+        self.active_tab = AppTab::Local;
+        self.switch_playlist(playlist_index, window, cx);
+        self.click_track_row(track_index, cx);
+        self.track_scroll.scroll_to_item(track_index);
+        cx.notify();
     }
 
     fn unload_current(&mut self, cx: &mut Context<Self>) {

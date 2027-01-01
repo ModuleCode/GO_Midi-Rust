@@ -860,8 +860,13 @@ impl AppView {
                 .into_any_element()
             }))
             .child(
-                round_button(("track-play", index), IconName::Play, 28.)
-                    .on_click(cx.listener(move |this, _, _, cx| this.play_track_row(index, cx))),
+                round_button(
+                    ("track-play", index),
+                    if is_playing { IconName::Pause } else { IconName::Play },
+                    28.,
+                )
+                .tooltip(if is_playing { "暂停" } else { "播放" })
+                .on_click(cx.listener(move |this, _, _, cx| this.play_track_row(index, cx))),
             )
             .child(
                 round_button(("track-remove", index), gpui_kit::assets::IconName::Trash, 28.)

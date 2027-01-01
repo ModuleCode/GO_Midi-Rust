@@ -2485,6 +2485,14 @@ impl AppView {
                 "清空列表",
                 true,
             ),
+            DialogKind::DeletePlaylist(_) if self.config.playlists.len() <= 1 => {
+                (
+                    "删除播放列表",
+                    "这是最后一个播放列表。确认后将清空其中的曲目并重置名称为「默认列表」；磁盘上的 MIDI 文件不会被删除。",
+                    "删除并重置",
+                    true,
+                )
+            }
             DialogKind::DeletePlaylist(_) => {
                 (
                     "删除播放列表",
@@ -2581,35 +2589,50 @@ impl AppView {
                 self.toast(ToastKind::Info, "播放列表已清空（文件仍保留在磁盘上）", cx);
             }
             DialogKind::DeletePlaylist(index) => {
-                if self.config.playlists.len() <= 1 {
-                    self.toast(ToastKind::Warning, "至少需要保留一个播放列表", cx);
-                    return;
-                }
                 if index >= self.config.playlists.len() {
                     return;
                 }
-                let deleted = self.config.playlists.remove(index);
-                if self.config.current_playlist >= self.config.playlists.len() {
-                    self.config.current_playlist = self.config.playlists.len() - 1;
-                } else if self.config.current_playlist > index {
-                    self.config.current_playlist -= 1;
+                if self.config.playlists.len() <= 1 {
+                    if let Some(playlist) = self.config.playlists.get_mut(index) {
+                        playlist.name = "默认列表".to_string();
+                        playlist.files.clear();
+                    }
+                    self.config.current_playlist = index;
+                    self.search_query.clear();
+                    self.search_input.update(cx, |state, cx| {
+                        state.set_value("", window, cx);
+                    });
+                    self.unload_current(cx);
+                    self.save_config_quiet(cx);
+                    self.toast(ToastKind::Info, "播放列表已重置为「默认列表」", cx);
+                } else {
+                    let deleted = self.config.playlists.remove(index);
+                    if self.config.current_playlist >= self.config.playlists.len() {
+                        self.config.current_playlist = self.config.playlists.len() - 1;
+                    } else if self.config.current_playlist > index {
+                        self.config.current_playlist -= 1;
+                    }
+                    self.selected_track = self.current_loaded_position();
+                    if self
+                        .loaded_path
+                        .as_ref()
+                        .is_some_and(|loaded| deleted.files.iter().any(|file| file == loaded))
+                        && self.snapshot.status != EngineStatus::Idle
+                    {
+                        self.engine.stop();
+                        self.snapshot = self.engine.snapshot();
+                    }
+                    self.search_query.clear();
+                    self.search_input.update(cx, |state, cx| {
+                        state.set_value("", window, cx);
+                    });
+                    self.save_config_quiet(cx);
+                    self.toast(
+                        ToastKind::Info,
+                        format!("已删除播放列表「{}」", deleted.name),
+                        cx,
+                    );
                 }
-                self.selected_track = self.current_loaded_position();
-                if self
-                    .loaded_path
-                    .as_ref()
-                    .is_some_and(|loaded| deleted.files.iter().any(|file| file == loaded))
-                    && self.snapshot.status != EngineStatus::Idle
-                {
-                    self.engine.stop();
-                    self.snapshot = self.engine.snapshot();
-                }
-                self.search_query.clear();
-                self.search_input.update(cx, |state, cx| {
-                    state.set_value("", window, cx);
-                });
-                self.save_config_quiet(cx);
-                self.toast(ToastKind::Info, format!("已删除播放列表「{}」", deleted.name), cx);
             }
         }
         cx.notify();
@@ -2652,6 +2675,14 @@ impl AppView {
             .and_then(|playlist| playlist.files.get(index))
             .cloned();
         if let Some(path) = path {
+            if self.loaded_path.as_deref() == Some(path.as_str())
+                && self.snapshot.status == EngineStatus::Playing
+            {
+                self.engine.pause();
+                self.snapshot = self.engine.snapshot();
+                cx.notify();
+                return;
+            }
             self.selected_track = Some(index);
             if self.load_track(path.clone(), false, cx) {
                 self.engine.play();

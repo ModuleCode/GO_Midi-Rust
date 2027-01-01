@@ -27,7 +27,7 @@ use crate::core::keymap::{
 use crate::core::midi::MidiFile;
 use crate::core::ntp::{NtpClock, NtpSnapshot};
 use crate::core::platform::{self, WindowInfo};
-use crate::core::planner::{CHANNEL_COUNT, ChannelConfig, WindowTarget};
+use crate::core::planner::{ChannelConfig, WindowTarget};
 use crate::core::util::{decode_text_bytes, format_time};
 use online::{DownloadOutcome, OnlineMidi, SearchOutcome};
 
@@ -94,6 +94,54 @@ impl SearchableListItem for PlaylistComboItem {
 
     fn value(&self) -> &Self::Value {
         &self.value
+    }
+}
+
+/// 音轨 Combobox 的选项：`None` 表示全部音轨；空音轨保留但显示为灰色且不可选。
+#[derive(Clone)]
+pub(crate) struct TrackComboItem {
+    pub(crate) value: Option<usize>,
+    pub(crate) title: SharedString,
+    pub(crate) empty: bool,
+}
+
+impl TrackComboItem {
+    fn all_tracks() -> Self {
+        Self {
+            value: None,
+            title: "全部音轨".into(),
+            empty: false,
+        }
+    }
+}
+
+impl SearchableListItem for TrackComboItem {
+    type Value = Option<usize>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .text_color(crate::theme::col(if self.empty {
+                crate::theme::FAINT
+            } else {
+                crate::theme::TEXT_SOFT
+            }))
+            .child(div().min_w_0().truncate().child(self.title.clone()))
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+
+    fn disabled(&self) -> bool {
+        self.empty
     }
 }
 
@@ -311,7 +359,7 @@ pub struct AppView {
     pub(crate) progress_slider: Entity<SliderState>,
     pub(crate) ab_slider: Entity<SliderState>,
     pub(crate) progress_dragging: bool,
-    pub(crate) track_combos: Vec<Entity<ComboboxState<SearchableVec<String>>>>,
+    pub(crate) track_combos: Vec<Entity<ComboboxState<SearchableVec<TrackComboItem>>>>,
     pub(crate) transpose_inputs: Vec<Entity<InputState>>,
     pub(crate) combo_track_labels: Vec<String>,
     pub(crate) playlist_combo: Entity<ComboboxState<SearchableVec<PlaylistComboItem>>>,
@@ -416,8 +464,9 @@ impl AppView {
                 .step(10.0)
                 .default_value(config.latency_comp_ms.to_string())
         });
+        let initial_channel_count = config.channels.len();
         let mut transpose_inputs: Vec<Entity<InputState>> = Vec::new();
-        for index in 0..CHANNEL_COUNT {
+        for index in 0..initial_channel_count {
             let value = config.channels.get(index).map(|channel| channel.transpose).unwrap_or(0);
             transpose_inputs.push(cx.new(|cx| {
                 InputState::new(window, cx)
@@ -449,11 +498,11 @@ impl AppView {
                 .step(0.001)
                 .default_value((0.0_f32, 1.0_f32))
         });
-        let mut track_combos: Vec<Entity<ComboboxState<SearchableVec<String>>>> = Vec::new();
-        for _ in 0..CHANNEL_COUNT {
+        let mut track_combos: Vec<Entity<ComboboxState<SearchableVec<TrackComboItem>>>> = Vec::new();
+        for _ in 0..initial_channel_count {
             track_combos.push(cx.new(|cx| {
                 ComboboxState::new(
-                    SearchableVec::new(vec!["全部音轨".to_string()]),
+                    SearchableVec::new(vec![TrackComboItem::all_tracks()]),
                     Vec::new(),
                     window,
                     cx,
@@ -486,7 +535,7 @@ impl AppView {
         });
         let mut window_combos: Vec<Entity<ComboboxState<SearchableVec<WindowComboItem>>>> =
             Vec::new();
-        for _ in 0..CHANNEL_COUNT {
+        for _ in 0..initial_channel_count {
             window_combos.push(cx.new(|cx| {
                 ComboboxState::new(
                     SearchableVec::new(vec![WindowComboItem::foreground()]),
@@ -497,7 +546,7 @@ impl AppView {
                 .searchable(true)
             }));
         }
-        let combo_window_snapshot = vec![Vec::new(); CHANNEL_COUNT];
+        let combo_window_snapshot = vec![Vec::new(); initial_channel_count];
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
@@ -779,21 +828,14 @@ impl AppView {
         for (index, combo) in track_combos.iter().enumerate() {
             subscriptions.push(cx.subscribe(
                 combo,
-                move |this, _, event: &ComboboxEvent<SearchableVec<String>>, cx| {
+                move |this, _, event: &ComboboxEvent<SearchableVec<TrackComboItem>>, cx| {
                     let ComboboxEvent::Change(values) = event else {
                         return;
                     };
                     let Some(value) = values.first() else {
                         return;
                     };
-                    let track = if value == "全部音轨" {
-                        None
-                    } else {
-                        this.track_combo_options()
-                            .into_iter()
-                            .find(|(_, label)| label == value)
-                            .map(|(index, _)| index)
-                    };
+                    let track = *value;
                     if this
                         .config
                         .channels
@@ -990,6 +1032,7 @@ impl AppView {
         }
         view.sync_binding_input(window, cx);
         view.sync_playlist_combo(window, cx);
+        view.ensure_channel_controls(window, cx);
         view.sync_window_combos(window, cx);
 
         // 33ms 轮询引擎与网络时钟；只在数据变化时请求重绘。
@@ -1011,37 +1054,90 @@ impl AppView {
         view
     }
 
-    /// GPUI Kit Combobox 的音轨选项：第 0 项固定为全部音轨；其后仅包含含有音符的音轨，
-    /// 并保留 `(MIDI 实际音轨索引, 显示标签)` 的映射，避免过滤空音轨后编号错位。
-    fn track_combo_options(&self) -> Vec<(usize, String)> {
-        let mut options = Vec::new();
+    /// 可播放（非空）音轨的真实 MIDI 索引，按原始顺序排列。
+    /// 动态通道数量与自动通道绑定只使用这些音轨；空音轨仍会显示在音轨下拉中（灰色且不可选）。
+    fn playable_track_indices(&self) -> Vec<usize> {
+        self.midi
+            .as_ref()
+            .map(|midi| {
+                midi.tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, track)| track.note_count > 0)
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 当前曲目显示的通道数：可播放音轨数 + 一个「全部音轨」通道。
+    fn visible_channel_count(&self) -> usize {
+        if self.midi.is_some() {
+            self.playable_track_indices().len() + 1
+        } else {
+            1
+        }
+    }
+
+    /// 送入播放引擎的通道仅为当前曲目实际显示的通道；
+    /// 配置中保留的更多通道（旧曲目/较长曲目留下的设置）不会参与本次播放。
+    fn active_channels(&self) -> Vec<ChannelConfig> {
+        let count = self.visible_channel_count();
+        self.config.channels.iter().take(count).cloned().collect()
+    }
+
+    /// 将当前曲目的通道布局同步为「全部音轨 + 每个可播放音轨一个通道」：
+    /// 0 号通道固定为全部音轨，1..=N 号通道依次绑定到升序的非空音轨。
+    /// 通道配置数组只增不减，以便切换回较长曲目时复用已配置的窗口/移调。
+    fn sync_channels_for_midi(&mut self) {
+        let track_indices = self.playable_track_indices();
+        let needed = track_indices.len() + 1;
+        if self.config.channels.is_empty() {
+            self.config.channels.push(ChannelConfig {
+                enabled: true,
+                ..ChannelConfig::default()
+            });
+        }
+        while self.config.channels.len() < needed {
+            let window = self.config.channels[0].window.clone();
+            self.config.channels.push(ChannelConfig {
+                window,
+                ..ChannelConfig::default()
+            });
+        }
+        self.config.channels[0].track = None;
+        for (slot, track_index) in track_indices.iter().enumerate() {
+            if let Some(channel) = self.config.channels.get_mut(slot + 1) {
+                channel.track = Some(*track_index);
+            }
+        }
+    }
+
+    fn track_combo_items(&self) -> Vec<TrackComboItem> {
+        let mut items = vec![TrackComboItem::all_tracks()];
         if let Some(midi) = &self.midi {
             for (index, track) in midi.tracks.iter().enumerate() {
-                if track.note_count == 0 {
-                    continue;
-                }
-                options.push((
-                    index,
-                    format!(
+                items.push(TrackComboItem {
+                    value: Some(index),
+                    title: format!(
                         "{:02} · {}（{} 音符）",
                         index + 1,
                         crate::theme::truncate(&track.display_name(index), 22),
                         track.note_count
-                    ),
-                ));
+                    )
+                    .into(),
+                    empty: track.note_count == 0,
+                });
             }
         }
-        options
+        items
     }
 
     fn track_combo_labels(&self) -> Vec<String> {
-        let mut labels = vec!["全部音轨".to_string()];
-        labels.extend(
-            self.track_combo_options()
-                .into_iter()
-                .map(|(_, label)| label),
-        );
-        labels
+        self.track_combo_items()
+            .into_iter()
+            .map(|item| item.title.to_string())
+            .collect()
     }
 
     /// 同步播放列表 Combobox 的选项（名称、曲目数）与当前选中项。
@@ -1108,7 +1204,8 @@ impl AppView {
     }
 
     fn sync_window_combos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items_by_channel: Vec<Vec<WindowComboItem>> = (0..CHANNEL_COUNT)
+        let channel_count = self.config.channels.len();
+        let items_by_channel: Vec<Vec<WindowComboItem>> = (0..channel_count)
             .map(|index| self.window_combo_items(index))
             .collect();
         let signatures: Vec<Vec<(String, String, String)>> = items_by_channel
@@ -1134,7 +1231,7 @@ impl AppView {
             }
             self.combo_window_snapshot = signatures;
         }
-        let desired: Vec<String> = (0..CHANNEL_COUNT)
+        let desired: Vec<String> = (0..channel_count)
             .map(|index| self.window_combo_value(index))
             .collect();
         for (combo, value) in self.window_combos.iter().zip(desired.into_iter()) {
@@ -1148,42 +1245,180 @@ impl AppView {
 
     /// MIDI 载入/卸载后刷新 Combobox 的选项；任何程序性选择变化都同步回当前通道配置。
     fn sync_track_combos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let labels = self.track_combo_labels();
-        let options = self.track_combo_options();
-        if labels != self.combo_track_labels {
+        let items = self.track_combo_items();
+        let signature: Vec<String> = items.iter().map(|item| item.title.to_string()).collect();
+        if signature != self.combo_track_labels {
             for combo in &self.track_combos {
                 combo.update(cx, |state, cx| {
-                    state.set_items(SearchableVec::new(labels.clone()), window, cx);
+                    state.set_items(SearchableVec::new(items.clone()), window, cx);
                 });
             }
-            self.combo_track_labels = labels.clone();
+            self.combo_track_labels = signature;
         }
-        let desired: Vec<String> = self
+        let desired: Vec<Option<usize>> = self
             .config
             .channels
             .iter()
             .map(|channel| {
                 channel
                     .track
-                    .and_then(|index| {
-                        options
-                            .iter()
-                            .find(|(track_index, _)| *track_index == index)
-                            .map(|(_, label)| label.clone())
-                    })
-                    .unwrap_or_else(|| labels[0].clone())
+                    .filter(|index| items.iter().any(|item| item.value == Some(*index)))
             })
             .collect();
-        for (combo, label) in self.track_combos.iter().zip(desired.into_iter()) {
-            if combo.read(cx).selected_value().as_deref() != Some(label.as_str()) {
+        for (combo, value) in self.track_combos.iter().zip(desired.into_iter()) {
+            if combo.read(cx).selected_value() != Some(value) {
                 combo.update(cx, |state, cx| {
-                    state.set_selected_values(std::slice::from_ref(&label), window, cx);
+                    state.set_selected_values(std::slice::from_ref(&value), window, cx);
                 });
             }
         }
     }
 
+    /// 曲目轨道数增加后，为新增通道补齐自己的输入框、下拉框及事件订阅。
+    /// 通道数组只增不减，因此这些控件会一直保留，切回较长曲目时可复用原设置。
+    fn ensure_channel_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.transpose_inputs.len() < self.config.channels.len() {
+            let index = self.transpose_inputs.len();
+            let value = self.config.channels[index].transpose;
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .min(-24.0)
+                    .max(24.0)
+                    .step(1.0)
+                    .default_value(value.to_string())
+            });
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let raw = input.read(cx).value().to_string();
+                        if let Ok(parsed) = raw.trim().parse::<i32>() {
+                            let next = parsed.clamp(-24, 24);
+                            let changed = this
+                                .config
+                                .channels
+                                .get(index)
+                                .is_some_and(|channel| channel.transpose != next);
+                            if changed {
+                                this.config.channels[index].transpose = next;
+                                this.apply_channels(cx);
+                            }
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let value = this
+                            .config
+                            .channels
+                            .get(index)
+                            .map(|channel| channel.transpose)
+                            .unwrap_or(0);
+                        input.update(cx, |state, cx| {
+                            state.set_value(value.to_string(), window, cx);
+                        });
+                    }
+                    _ => {}
+                },
+            );
+            self.transpose_inputs.push(input);
+            self._subscriptions.push(subscription);
+        }
+
+        let mut track_combo_added = false;
+        while self.track_combos.len() < self.config.channels.len() {
+            let index = self.track_combos.len();
+            let combo = cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(vec![TrackComboItem::all_tracks()]),
+                    Vec::new(),
+                    window,
+                    cx,
+                )
+            });
+            let subscription = cx.subscribe(
+                &combo,
+                move |this, _, event: &ComboboxEvent<SearchableVec<TrackComboItem>>, cx| {
+                    let ComboboxEvent::Change(values) = event else {
+                        return;
+                    };
+                    let Some(value) = values.first() else {
+                        return;
+                    };
+                    let track = *value;
+                    if this
+                        .config
+                        .channels
+                        .get(index)
+                        .is_some_and(|channel| channel.track != track)
+                    {
+                        this.choose_track(index, track, cx);
+                    }
+                },
+            );
+            self.track_combos.push(combo);
+            self._subscriptions.push(subscription);
+            track_combo_added = true;
+        }
+        if track_combo_added {
+            self.combo_track_labels.clear();
+        }
+
+        while self.window_combos.len() < self.config.channels.len() {
+            let index = self.window_combos.len();
+            let combo = cx.new(|cx| {
+                ComboboxState::new(
+                    SearchableVec::new(vec![WindowComboItem::foreground()]),
+                    Vec::new(),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            let subscription = cx.subscribe(
+                &combo,
+                move |this, _, event: &ComboboxEvent<SearchableVec<WindowComboItem>>, cx| {
+                    let ComboboxEvent::Change(values) = event else {
+                        return;
+                    };
+                    let Some(value) = values.first() else {
+                        return;
+                    };
+                    if value == "none" {
+                        if this
+                            .config
+                            .channels
+                            .get(index)
+                            .is_some_and(|channel| channel.window.is_some())
+                        {
+                            this.choose_window(index, None, cx);
+                        }
+                    } else if let Some(window) = this
+                        .windows
+                        .iter()
+                        .find(|window| window_combo_key(window) == *value)
+                        .cloned()
+                    {
+                        let unchanged = this
+                            .config
+                            .channels
+                            .get(index)
+                            .and_then(|channel| channel.window.as_ref())
+                            .is_some_and(|target| {
+                                target.hwnd == window.hwnd && target.pid == window.pid
+                            });
+                        if !unchanged {
+                            this.choose_window(index, Some(&window), cx);
+                        }
+                    }
+                },
+            );
+            self.window_combos.push(combo);
+            self._subscriptions.push(subscription);
+        }
+    }
+
     fn poll_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_channel_controls(window, cx);
         let mut redraw = false;
         let snapshot = self.engine.snapshot();
         if snapshot != self.snapshot {
@@ -1519,7 +1754,7 @@ impl AppView {
         self.windows = windows;
         if changed {
             self.config.channels = channels;
-            self.engine.set_channels(self.config.channels.clone());
+            self.engine.set_channels(self.active_channels());
             self.save_config_quiet(cx);
             self.toast(ToastKind::Info, "目标窗口列表已更新，通道绑定已自动恢复", cx);
         }
@@ -1546,7 +1781,7 @@ impl AppView {
     }
 
     fn apply_channels(&mut self, cx: &mut Context<Self>) {
-        self.engine.set_channels(self.config.channels.clone());
+        self.engine.set_channels(self.active_channels());
         self.save_config(cx);
         cx.notify();
     }
@@ -1707,17 +1942,9 @@ impl AppView {
             }
         };
 
-        let mut channels_changed = false;
-        for channel in &mut self.config.channels {
-            if channel.track.take().is_some() {
-                channels_changed = true;
-            }
-        }
-        if channels_changed {
-            self.engine.set_channels(self.config.channels.clone());
-        }
-
         self.midi = Some(midi.clone());
+        self.sync_channels_for_midi();
+        self.engine.set_channels(self.active_channels());
         self.loaded_path = Some(path.clone());
         self.selected_track = self.current_loaded_position();
         self.config.last_file = Some(path.clone());
@@ -1735,13 +1962,6 @@ impl AppView {
             self.snapshot = self.engine.snapshot();
         }
         self.save_config(cx);
-        if channels_changed {
-            self.toast(
-                ToastKind::Info,
-                "已切换曲目：所有通道音轨已重置为「全部音轨」",
-                cx,
-            );
-        }
         cx.notify();
         true
     }
@@ -1794,6 +2014,7 @@ impl AppView {
 
     fn unload_current(&mut self, cx: &mut Context<Self>) {
         self.midi = None;
+        self.sync_channels_for_midi();
         self.loaded_path = None;
         self.selected_track = None;
         self.ab_a = None;
@@ -2490,6 +2711,7 @@ impl AppView {
                     }
                 });
             self.midi = None;
+            self.sync_channels_for_midi();
             self.engine.unload();
             self.snapshot = self.engine.snapshot();
             self.last_completion_seq = self.snapshot.completion_seq;

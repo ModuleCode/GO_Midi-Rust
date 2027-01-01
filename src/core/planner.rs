@@ -10,9 +10,6 @@ use serde::{Deserialize, Serialize};
 use super::keymap::{KeyMap, KeyMapping};
 use super::midi::{MidiFile, RawNote};
 
-/// 最多支持 8 个独立通道；默认界面只显示 1 个，可通过「添加通道」逐个展开。
-pub const CHANNEL_COUNT: usize = 8;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowTarget {
     pub title: String,
@@ -61,12 +58,10 @@ impl Default for ChannelConfig {
 
 impl ChannelConfig {
     pub fn default_channels() -> Vec<Self> {
-        (0..CHANNEL_COUNT)
-            .map(|index| Self {
-                enabled: index == 0,
-                ..Self::default()
-            })
-            .collect()
+        vec![Self {
+            enabled: true,
+            ..Self::default()
+        }]
     }
 }
 

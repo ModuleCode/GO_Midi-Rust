@@ -1242,14 +1242,26 @@ impl AppView {
     // ───────────────────────── 可动态添加的通道（默认 1 个，最多 8 个） ─────────────────────────
 
     fn render_channels_collapsible(&self, cx: &mut Context<Self>) -> Collapsible {
+        let content = div()
+            .id("channel-bars-scroll")
+            .w_full()
+            .max_h(px(168.))
+            .overflow_y_scroll()
+            .child(self.render_channel_bars(cx));
         Collapsible::new()
             .motion_id("channels-collapsible")
             .open(self.channels_expanded)
-            .content(self.render_channel_bars(cx))
+            .content(content)
     }
 
     fn render_channel_bars(&self, cx: &mut Context<Self>) -> Div {
-        let rows = (0..CHANNEL_COUNT)
+        let channel_count = self
+            .visible_channel_count()
+            .min(self.config.channels.len())
+            .min(self.window_combos.len())
+            .min(self.transpose_inputs.len())
+            .min(self.track_combos.len());
+        let rows = (0..channel_count)
             .step_by(2)
             .map(|start| {
                 div()
@@ -1258,7 +1270,7 @@ impl AppView {
                     .gap_2()
                     .w_full()
                     .children(
-                        (start..(start + 2).min(CHANNEL_COUNT))
+                        (start..(start + 2).min(channel_count))
                             .map(|index| self.render_channel_bar(index, cx)),
                     )
             })

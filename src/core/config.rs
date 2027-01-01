@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::keymap::{KEYMAP_FF14_ID, builtin_name};
-use super::planner::{CHANNEL_COUNT, ChannelConfig, PlaybackOptions, WindowTarget};
+use super::planner::{ChannelConfig, PlaybackOptions, WindowTarget};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayMode {
@@ -180,8 +180,11 @@ impl AppConfig {
     }
 
     pub fn sanitize(&mut self) {
-        if self.channels.len() != CHANNEL_COUNT {
-            self.channels.resize_with(CHANNEL_COUNT, ChannelConfig::default);
+        if self.channels.is_empty() {
+            self.channels.push(ChannelConfig {
+                enabled: true,
+                ..ChannelConfig::default()
+            });
         }
         if self.playlists.is_empty() {
             self.playlists.push(Playlist::default());
@@ -389,6 +392,19 @@ fn parse_config(text: &str) -> Result<AppConfig> {
     }
     config.format_version = 4;
 
+    // 通道数量随曲目动态变化，配置文件里可能保存了超过初始 1 个、甚至超过 8 个的通道。
+    let max_channel_index = doc
+        .sections
+        .keys()
+        .filter_map(|name| name.strip_prefix("Channel_")?.parse::<usize>().ok())
+        .filter(|index| *index < 4096)
+        .max();
+    if let Some(max_channel_index) = max_channel_index {
+        while config.channels.len() <= max_channel_index {
+            config.channels.push(ChannelConfig::default());
+        }
+    }
+
     for (index, channel) in config.channels.iter_mut().enumerate() {
         let section = format!("Channel_{index}");
         if !doc.sections.contains_key(&section) {
@@ -482,7 +498,7 @@ pub fn serialize_config(config: &AppConfig) -> String {
     }
     out.push('\n');
 
-    for (index, channel) in config.channels.iter().enumerate().take(CHANNEL_COUNT) {
+    for (index, channel) in config.channels.iter().enumerate() {
         out.push_str(&format!("[Channel_{index}]\n"));
         out.push_str(&format!("Enabled={}\n", bool_int(channel.enabled)));
         out.push_str(&format!("AutoTranspose={}\n", bool_int(channel.auto_transpose)));
@@ -532,9 +548,8 @@ mod tests {
     #[test]
     fn defaults_match_the_product_spec() {
         let config = AppConfig::default();
-        assert_eq!(config.channels.len(), 8);
+        assert_eq!(config.channels.len(), 1);
         assert!(config.channels[0].enabled);
-        assert!(config.channels[1..].iter().all(|channel| !channel.enabled));
         assert_eq!(config.pitch_min, 48);
         assert_eq!(config.pitch_max, 84);
         assert_eq!(config.play_mode, PlayMode::Single);
@@ -573,6 +588,24 @@ mod tests {
         assert_eq!(parsed, config);
         // 句柄永远不写进文件。
         assert!(!text.contains("hwnd"));
+    }
+
+    #[test]
+    fn config_roundtrips_more_than_eight_dynamic_channels() {
+        let mut config = AppConfig::default();
+        while config.channels.len() < 14 {
+            config.channels.push(ChannelConfig::default());
+        }
+        config.channels[13].enabled = true;
+        config.channels[13].window =
+            Some(WindowTarget::new(0, "动态通道窗口", 4242, "dynamic.exe"));
+        config.channels[13].track = Some(12);
+        let text = serialize_config(&config);
+        let mut parsed = parse_config(&text).unwrap();
+        parsed.sanitize();
+        config.sanitize();
+        assert_eq!(parsed, config);
+        assert_eq!(parsed.channels.len(), 14);
     }
 
     #[test]

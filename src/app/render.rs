@@ -974,7 +974,7 @@ impl AppView {
                 Button::new("speed-menu")
                     .with_size(Size::Medium)
                     .shadow_xs()
-                    .icon(IconName::ChevronsUpDown)
+                    .icon(gpui_kit::assets::IconName::Gauge)
                     .label(format!("倍速 {:.1}×", self.config.speed))
                     .dropdown_menu_with_anchor(Anchor::TopLeft, {
                         let view = cx.entity();

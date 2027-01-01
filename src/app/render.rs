@@ -1065,9 +1065,7 @@ impl AppView {
                                     .child(
                                         NumberInput::new(&self.latency_input)
                                             .with_size(Size::Medium)
-                                            .appearance(false)
                                             .w_full()
-                                            .bg(col(SURFACE_3))
                                             .rounded(px(CONTROL_RADIUS)),
                                     ),
                             )

@@ -939,37 +939,7 @@ impl AppView {
                     .label("下一曲")
                     .on_click(cx.listener(|this, _, _, cx| this.skip_track(1, cx))),
             )
-            .child(div().w(px(2.)))
-            .child(
-                Button::new("mode-cycle")
-                    .with_size(Size::Medium).shadow_xs()
-                    .icon(IconName::ChevronsUpDown)
-                    .label(self.config.play_mode.label())
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_play_mode(cx))),
-            )
-            .child(
-                decompose_button
-                    .label(if self.config.decompose {
-                        "和弦分解"
-                    } else {
-                        "单音模式"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let next = !this.config.decompose;
-                        this.toggle_decompose(next, cx)
-                    })),
-            )
-            .child(
-                audition_button
-                    .icon(IconName::Mic)
-                    .label("试听模式")
-                    .tooltip(if audition_active {
-                        "关闭试听模式，恢复正常按键演奏"
-                    } else {
-                        "通过内置 MIDI 播放器试听所选曲目，不向游戏发送按键"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
-            )
+            .child(Self::render_toolbar_separator())
             .child(
                 Button::new("speed-menu")
                     .with_size(Size::Medium)
@@ -999,6 +969,36 @@ impl AppView {
                             menu
                         }
                     }),
+            )
+            .child(
+                Button::new("mode-cycle")
+                    .with_size(Size::Medium).shadow_xs()
+                    .icon(IconName::ChevronsUpDown)
+                    .label(self.config.play_mode.label())
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_play_mode(cx))),
+            )
+            .child(
+                decompose_button
+                    .label(if self.config.decompose {
+                        "和弦分解"
+                    } else {
+                        "单音模式"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.config.decompose;
+                        this.toggle_decompose(next, cx)
+                    })),
+            )
+            .child(
+                audition_button
+                    .icon(IconName::Mic)
+                    .label("试听模式")
+                    .tooltip(if audition_active {
+                        "关闭试听模式，恢复正常按键演奏"
+                    } else {
+                        "通过内置 MIDI 播放器试听所选曲目，不向游戏发送按键"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
             )
             .child(div().flex_1())
             .child(pill(hotkey_text, hotkey_bg, hotkey_fg))

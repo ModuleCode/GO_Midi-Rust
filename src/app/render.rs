@@ -970,6 +970,36 @@ impl AppView {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
             )
+            .child(
+                Button::new("speed-menu")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .icon(IconName::ChevronsUpDown)
+                    .label(format!("倍速 {:.1}×", self.config.speed))
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                        let view = cx.entity();
+                        let current = self.config.speed;
+                        move |menu, _window, _cx| {
+                            let mut menu = menu
+                                .min_w(px(160.))
+                                .label("播放倍速")
+                                .separator();
+                            for speed in [2.0_f64, 1.5, 1.0, 0.5] {
+                                let view = view.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(format!("{speed:.1}×"))
+                                        .checked((current - speed).abs() < 1e-6)
+                                        .on_click(move |_, _, cx| {
+                                            view.update(cx, |this, cx| {
+                                                this.set_speed_preset(speed, cx)
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }
+                    }),
+            )
             .child(div().flex_1())
             .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
             .child(
@@ -1135,33 +1165,6 @@ impl AppView {
             .gap_2()
             .h(px(34.))
             .flex_shrink_0()
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(34.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(TEXT_SOFT))
-                            .child("倍速"),
-                    )
-                    .child(
-                        div()
-                            .w(px(108.))
-                            .child(
-                                NumberInput::new(&self.speed_input)
-                                    .with_size(Size::Medium)
-                                    .appearance(false)
-                                    .w_full()
-                                    .bg(col(SURFACE_3))
-                                    .rounded(px(CONTROL_RADIUS)),
-                            ),
-                    ),
-            )
-            .child(Self::render_toolbar_separator())
             .child(
                 div()
                     .h_flex()

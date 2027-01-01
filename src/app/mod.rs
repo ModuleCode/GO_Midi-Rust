@@ -2820,6 +2820,17 @@ impl AppView {
         }
     }
 
+    fn set_speed_preset(&mut self, speed: f64, cx: &mut Context<Self>) {
+        if (self.config.speed - speed).abs() <= 1e-9 {
+            return;
+        }
+        self.config.speed = speed;
+        self.engine.set_speed(speed);
+        self.save_config_quiet(cx);
+        self.toast(ToastKind::Info, format!("播放倍速 · {:.1}×", speed), cx);
+        cx.notify();
+    }
+
     fn reset_speed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config.speed = 1.0;
         self.engine.set_speed(1.0);

@@ -1,4 +1,5 @@
 
+discord社区
 https://discord.gg/A3Q68VNbF
 
 # GO_MIDI! · Rust Studio

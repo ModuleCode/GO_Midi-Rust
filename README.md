@@ -1,3 +1,6 @@
+
+https://discord.gg/A3Q68VNbF
+
 # GO_MIDI! · Rust Studio
 
 面向游戏自动演奏的 MIDI 工具。读取 MIDI 文件，把音符按游戏键位映射成键盘/鼠标消息，自动发送到游戏窗口，例如《燕云十六声》的自动弹琴。

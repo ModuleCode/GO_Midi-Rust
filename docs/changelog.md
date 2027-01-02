@@ -495,3 +495,14 @@
 - **AlertDialog 模态提示**：native `show_download_error(window, cx, detail)` 在保留底部状态 Toast（`下载失败：{detail}`）的同时调用 `window.open_alert_dialog(cx, ...)`。对话框主标题为「下载错误」，副标题（description）直接使用原始错误原因（如站点积分/额度不足、网络错误、服务返回失败或 MIDI 解析失败），不重复加「下载失败：」前缀；只有一个 `ok_text("知道了")` 主操作按钮（Primary 黑底白字），`on_ok` 返回 true 关闭；默认模态遮罩、无取消按钮、无右上角关闭，按 Enter 也可确认。
 - **调用链**：`poll_runtime(window, cx)` 把 `window` 传入 `poll_online(window, cx)`；native `online::download` 的 `Err(error)` 与下载线程 channel `Disconnected` 走 `show_download_error(window, cx, detail)`。Web 的异步 download 错误分支因无 Window 参数仅保留 `show_download_error(detail, cx)` 的 Toast 回退（Web 端未构建/未修改）。搜索失败仍使用原搜索结果内联错误。
 - **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` **45 passed; 0 failed**。未做界面截图实测，未构建 Web 端。
+
+### 2027-01-03：下载错误对话框居中与和弦分解按钮样式修正
+
+- **AlertDialog 居中**：`show_download_error` 的 `open_alert_dialog` builder 在 `.title("下载错误").description(...)` 后增加 `.centered()`，让 AlertDialog 在窗口水平与垂直方向都居中，而不是默认距顶部约窗口高度十分之一的位置；其余模态遮罩与「知道了」行为不变。
+- **和弦分解按钮**：设置页「播放与演奏」里的和弦分解不再使用带 `.flex_1()` 的 `ai_option_toggle`/`Toggle`（之前会拉成长条白色切换控件），改为与「清零」完全同款的 GPUI Kit 默认 `Button::new("settings-decompose").with_size(Size::Medium).shadow_xs()`（白底、浅灰圆角边框、深色居中文字）。按钮文案按状态在「开启和弦分解」/「关闭和弦分解」间切换，点击取反并调用 `toggle_decompose`；旁边说明显示「当前已开启/已关闭」。
+- **检查**：`cargo test --release --lib` **45 passed; 0 failed**。未做界面截图实测，未构建 Web 端。
+
+### 2027-01-03：顶部 Tab 更名为「音频转MIDI」与「全局设置」
+
+- `render_tab_bar` 的第 3 个 Tab 文案由「AI音乐转MIDI」改为「音频转MIDI」，第 4 个 Tab 与 `render_settings_tab` 页面标题由「设置」改为「全局设置」；AppTab 枚举与索引行为不变，README / reference 当前可见标签同步。
+- `cargo test --release --lib` **45 passed; 0 failed**；未做界面截图实测，未构建 Web 端。

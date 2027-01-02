@@ -95,8 +95,8 @@ impl AppView {
                     .selected_index(selected)
                     .child(Tab::new().label("本地内容"))
                     .child(Tab::new().label("联网内容"))
-                    .child(Tab::new().label("AI音乐转MIDI"))
-                    .child(Tab::new().label("设置"))
+                    .child(Tab::new().label("音频转MIDI"))
+                    .child(Tab::new().label("全局设置"))
                     .on_click(move |index, _window, cx| {
                         let active = match *index {
                             1 => AppTab::Online,
@@ -238,20 +238,31 @@ impl AppView {
                 .gap_4()
                 .child(settings_label("和弦演奏"))
                 .child(
-                    ai_option_toggle(
-                        "settings-decompose",
-                        "开启和弦分解",
-                        self.config.decompose,
-                    )
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.toggle_decompose(*checked, cx)
-                    })),
+                    Button::new("settings-decompose")
+                        .with_size(Size::Medium)
+                        .shadow_xs()
+                        .label(if self.config.decompose {
+                            "关闭和弦分解"
+                        } else {
+                            "开启和弦分解"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let enabled = !this.config.decompose;
+                            this.toggle_decompose(enabled, cx)
+                        })),
                 )
                 .child(
                     div()
                         .text_size(px(10.5))
                         .text_color(col(FAINT))
-                        .child("开启后同窗音符按音高依次弹出；关闭则同时按下"),
+                        .child(format!(
+                            "当前{} · 开启后同窗音符按音高依次弹出；关闭则同时按下",
+                            if self.config.decompose {
+                                "已开启"
+                            } else {
+                                "已关闭"
+                            }
+                        )),
                 ),
         )
         .child(
@@ -550,7 +561,7 @@ impl AppView {
                                     .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(col(TEXT))
-                                    .child("设置"),
+                                    .child("全局设置"),
                             )
                             .child(
                                 div()

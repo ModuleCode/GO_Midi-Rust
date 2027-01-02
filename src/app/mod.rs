@@ -2609,6 +2609,7 @@ impl AppView {
             alert
                 .title("下载错误")
                 .description(detail.clone())
+                .centered()
                 .ok_text("知道了")
                 .on_ok(|_, _, _| true)
         });

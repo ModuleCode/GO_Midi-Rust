@@ -36,8 +36,8 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 | 播放控制 | 播放 / 暂停 / 停止 / 进度跳转、4 档倍速、5 种播放模式、AB 循环、自然结束与列表续播。 |
 | 联网内容 | 搜索并下载 MidiShow 曲库，可指定目标播放列表；已下载曲目带独立标记并可跳转载入。 |
 | 试听与定时 | Windows 内置 MIDI 合成器试听；NTP 校时、定时播放与延迟补偿；Web 版试听改用 WebAudio。 |
-| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「AI音乐转MIDI」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第二步可选择 CPU/GPU 与 small/medium/large；第三步提供钢琴卷帘（每个乐器使用互不重复的颜色）、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整；0 音符的音轨会被移除。确认后保存到运行目录下的 `midishow` 文件夹；加入曲目列表后显示绿色「AI转换」标签，重命名或重启后仍保留。首次需要接受模型许可并配置 `HF_TOKEN`。 |
-| 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「本地内容」「联网内容」「AI音乐转MIDI」「设置」四个 Tab；设置页可管理播放与 AI 默认值并立即保存。 |
+| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「音频转MIDI」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第二步可选择 CPU/GPU 与 small/medium/large；第三步提供钢琴卷帘（每个乐器使用互不重复的颜色）、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整；0 音符的音轨会被移除。确认后保存到运行目录下的 `midishow` 文件夹；加入曲目列表后显示绿色「AI转换」标签，重命名或重启后仍保留。首次需要接受模型许可并配置 `HF_TOKEN`。 |
+| 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「本地内容」「联网内容」「音频转MIDI」「全局设置」四个 Tab；全局设置页可管理播放与 AI 默认值并立即保存。 |
 | Web 版 | 同一套界面编译为 WebAssembly，支持本地 MIDI 导入、真实播放进度、WebAudio 试听、在线搜索与下载、AI 音乐转 MIDI。 |
 
 更完整的界面说明、键位格式、配置项和迁移说明见 [详细说明](docs/reference.md)。
@@ -58,7 +58,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 MuScriptor（Kyutai × Mirelo，[上游仓库](https://github.com/muscriptor/muscriptor)）的 Python 源码已经固定在
 `third_party/muscriptor/`（commit `2d8f328`，代码 MIT）。Rust 桌面版不再使用 Basic Pitch，也不要求你先手动运行 HTTP 服务：
 
-- 在「AI音乐转MIDI」选择音频并点击 **「开始转换」** 后，`go-midi-ai` 后台线程找到仓库内的 `backend/muscriptor_server.py` 和 `.venv-muscriptor` 的 Python，自动以隐藏进程启动 MuScriptor large（默认端口 8222，占用时选空闲端口）。
+- 在「音频转MIDI」选择音频并点击 **「开始转换」** 后，`go-midi-ai` 后台线程找到仓库内的 `backend/muscriptor_server.py` 和 `.venv-muscriptor` 的 Python，自动以隐藏进程启动 MuScriptor large（默认端口 8222，占用时选空闲端口）。
 - 后台加载模型完成后，Rust 通过 `/health` 检查，然后用 multipart 上传音频到 `/transcribe`；`progress` SSE 的 `completed/total` 更新进度条，`transcription_complete` 里的 MIDI 进入「修改与调整」。
 - 后台按转换请求租用：一次转录成功、失败或取消后，最后一个活动请求结束就会终止整个 Python 进程树并释放模型内存；下一次转换会按需重新启动并加载模型。Windows 的 `.venv-muscriptor\Scripts\python.exe` 只是启动器，实际解释器是它的子进程，因此用进程树终止而不是只杀启动器。桌面程序意外退出时仍由 Python 端的 parent-pid watchdog 兜底。启动日志位于 `%TEMP%\go-midi-muscriptor-backend.log`。
 

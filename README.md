@@ -36,7 +36,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 | 播放控制 | 播放 / 暂停 / 停止 / 进度跳转、4 档倍速、5 种播放模式、AB 循环、自然结束与列表续播。 |
 | 联网内容 | 搜索并下载 MidiShow 曲库，可指定目标播放列表；已下载曲目带独立标记并可跳转载入。 |
 | 试听与定时 | Windows 内置 MIDI 合成器试听；NTP 校时、定时播放与延迟补偿；Web 版试听改用 WebAudio。 |
-| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「AI相关内容」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第三步提供钢琴卷帘、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整，确认后保存到运行目录下的 `midishow` 文件夹。首次需要接受模型许可并配置 `HF_TOKEN`。 |
+| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「AI相关内容」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第二步可选择 CPU/GPU 与 small/medium/large；第三步提供钢琴卷帘（每个乐器使用互不重复的颜色）、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整；0 音符的音轨会被移除。确认后保存到运行目录下的 `midishow` 文件夹。首次需要接受模型许可并配置 `HF_TOKEN`。 |
 | 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「当前内容」「联网内容」「AI相关内容」三个 Tab。 |
 | Web 版 | 同一套界面编译为 WebAssembly，支持本地 MIDI 导入、真实播放进度、WebAudio 试听、在线搜索与下载、AI 音乐转 MIDI。 |
 
@@ -80,7 +80,7 @@ Web 端已停止维护；本仓库当前只以 Windows 桌面版为交付目标�
 要求 Rust 1.101+（Edition 2024）、Visual Studio 2022 Build Tools（MSVC + Windows SDK）和 CMake。
 
 ```powershell
-cargo test                    # 42 项单元测试
+cargo test                    # 43 项单元测试
 cargo run                     # 开发运行
 cargo build --release         # 发布构建：target\release\GO_Midi-Rust.exe
 python scripts/generate_samples.py

@@ -21,7 +21,6 @@ const EDITOR_GRID: u32 = 0x2A323F;
 const EDITOR_TEXT: u32 = 0xDCE4EF;
 const EDITOR_MUTED: u32 = 0x91A0B5;
 const EDITOR_ACCENT: u32 = 0x2DD4BF;
-const TRACK_COLORS: [u32; 4] = [0xF87171, 0x4ADE80, 0x60A5FA, 0xFB923C];
 
 #[derive(Clone, Debug)]
 pub(crate) struct AiEditorState {
@@ -75,8 +74,35 @@ impl AiEditorState {
     }
 }
 
-fn track_color(index: usize) -> u32 {
-    TRACK_COLORS[index % TRACK_COLORS.len()]
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> u32 {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let sector = hue.rem_euclid(360.0) / 60.0;
+    let second = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let (red, green, blue) = match sector.floor() as i32 {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let offset = lightness - chroma / 2.0;
+    let channel = |value: f32| ((value + offset).clamp(0.0, 1.0) * 255.0).round() as u32;
+    (channel(red) << 16) | (channel(green) << 8) | channel(blue)
+}
+
+/// Generate an evenly-spaced hue wheel for the *whole* current track list.
+/// Adjacent tracks alternate saturation/lightness as well, so even large
+/// multi-instrument transcriptions do not look like near-identical colours.
+fn track_color(index: usize, total: usize) -> u32 {
+    let count = total.max(index + 1).max(1) as f32;
+    let hue = (index as f32 / count * 360.0 + 8.0) % 360.0;
+    let (saturation, lightness) = match index % 3 {
+        0 => (0.68, 0.60),
+        1 => (0.58, 0.68),
+        _ => (0.78, 0.54),
+    };
+    hsl_to_rgb(hue, saturation, lightness)
 }
 
 fn signature_label((numerator, denominator): (u8, u32)) -> String {
@@ -108,7 +134,11 @@ struct EditEvent {
 /// Serialize the parsed AI draft with a new constant tempo and time signature.
 /// The generated file is a simple constant-tempo SMF, so note times in seconds
 /// are converted back to ticks with the current `midi.bpm` before writing.
-fn encode_adjusted_midi(midi: &MidiFile, bpm: f64, time_signature: (u8, u32)) -> Vec<u8> {
+pub(crate) fn encode_adjusted_midi(
+    midi: &MidiFile,
+    bpm: f64,
+    time_signature: (u8, u32),
+) -> Vec<u8> {
     let bpm = bpm.clamp(40.0, 240.0);
     let tempo_us = (60_000_000.0 / bpm).round().clamp(1_000.0, 100_000_000.0) as u32;
     let old_bpm = if midi.bpm > 0.0 { midi.bpm } else { 120.0 };
@@ -670,7 +700,7 @@ impl AppView {
             );
         }
         for (track_index, notes) in midi.notes_by_track.iter().enumerate() {
-            let color = track_color(track_index);
+            let color = track_color(track_index, midi.tracks.len());
             let note_opacity = if editor
                 .hovered_track
                 .is_some_and(|hovered| hovered != track_index)
@@ -803,7 +833,7 @@ impl AppView {
                         div()
                             .size(px(12.))
                             .rounded(px(3.))
-                            .bg(col(track_color(index))),
+                            .bg(col(track_color(index, midi.tracks.len()))),
                     )
                     .child(
                         div()
@@ -1121,8 +1151,9 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::encode_adjusted_midi;
+    use super::{encode_adjusted_midi, track_color};
     use crate::core::midi::{MidiFile, MidiTrack, RawNote};
+    use std::collections::HashSet;
 
     #[test]
     fn adjustment_rewrites_tempo_signature_and_note_duration() {
@@ -1184,5 +1215,54 @@ mod tests {
         assert!((adjusted.length - 1.0 * 120.0 / 90.0).abs() < 0.01);
         assert!((adjusted.notes_by_track[0][0].duration - 0.5 * 120.0 / 90.0).abs() < 0.01);
         assert_eq!(adjusted.notes_by_track[1][0].pitch, 48);
+    }
+
+    #[test]
+    fn unique_track_colors_and_empty_track_cleanup() {
+        for total in 1..=24 {
+            let colors: HashSet<u32> = (0..total)
+                .map(|index| track_color(index, total))
+                .collect();
+            assert_eq!(colors.len(), total, "duplicate color for {total} tracks");
+        }
+
+        let note = |track_index, channel| RawNote {
+            start_s: 0.0,
+            duration: 0.5,
+            pitch: 60,
+            track_index,
+            channel,
+            velocity: 90,
+            program: 0,
+        };
+        let mut midi = MidiFile {
+            name: "draft (AI).mid".to_string(),
+            path: None,
+            format: 1,
+            division: 480,
+            length: 1.0,
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![
+                MidiTrack::default(),
+                MidiTrack {
+                    name: "acoustic piano".to_string(),
+                    note_count: 2,
+                    channels: vec![0],
+                    min_pitch: Some(60),
+                    max_pitch: Some(60),
+                },
+            ],
+            notes_by_track: vec![vec![], vec![note(1, 0), note(1, 0)]],
+            total_notes: 0,
+        };
+
+        assert_eq!(midi.remove_empty_tracks(), 1);
+        assert_eq!(midi.tracks.len(), 1);
+        assert_eq!(midi.tracks[0].name, "acoustic piano");
+        assert_eq!(midi.total_notes, 2);
+        assert!(midi.notes_by_track[0]
+            .iter()
+            .all(|note| note.track_index == 0));
     }
 }

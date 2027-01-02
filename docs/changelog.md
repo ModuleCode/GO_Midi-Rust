@@ -424,3 +424,10 @@
 - **Python 环境与 GPU**：为让 GPU 选项真正可用，把 `.venv-muscriptor` 重建为 Python 3.12.14（原 Scoop 默认 Python 3.15 没有可用的 PyTorch CUDA 轮子），安装 `torch 2.11.0+cu128` / `torchaudio 2.11.0+cu128` 与 vendored MuScriptor；`torch.cuda.is_available()` 为 True，检测到 1 个设备 `NVIDIA GeForce GTX 1650`。`backend/requirements.txt` 的 editable 路径改为 `./third_party/muscriptor`（从仓库根运行）；`start-muscriptor.ps1` 直接 `pip install -e <repo>/third_party/muscriptor`，避免 cwd 影响相对路径；README/backend README 同步说明 CPU/GPU 选择、配置字段、GPU 的 float16 默认与 4GB 显存风险。
 - **检查与 GPU 探测**：`cargo check --release --lib` 通过；`cargo test --release --lib` 全量 **42 passed; 0 failed**（含新增配置字段往返断言）。重建后的 `.venv-muscriptor` 实测 `torch 2.11.0+cu128`、`torch.cuda.is_available() == True`，设备为 `NVIDIA GeForce GTX 1650`；用 `backend/muscriptor_server.py --model large --device cuda --dtype float16 --port 8233` 直接启动探测，约 7 秒 `/health` 200（权重已缓存，large 在 GPU 上以 float16 加载成功），探测后已停止服务；尚未在界面点选或测实际推理速度。本轮按要求不修改 Web 端。
 - **选中态对比度修正**：主题的 `accent` 是 `#F1F3F5`，ToggleGroup 的 checked 样式几乎与白底融在一起。新增 `ai_option_toggle`：选中段使用 `ACCENT`（`#111827`）背景、白色 `SEMIBOLD` 文字；未选中段使用 `TEXT_SOFT` 中深灰文字，在白色分段轮廓中可一眼区分选中与未选中。
+
+### 2027-01-03：乐器颜色去重与空音轨清理
+
+- **唯一且分散的乐器颜色**：删除 `TRACK_COLORS` 4 色循环。新增 `hsl_to_rgb` 与 `track_color(index, total)`：按当前实际保留的音轨总数 `total` 将色相在 360° 色环上等距分配（起点偏移 8°），并以 `index % 3` 轮换饱和度/亮度（`0.68/0.60`、`0.58/0.68`、`0.78/0.54`）以进一步区分相邻颜色。钢琴卷帘音符与「乐器」侧栏色块都改为用这一函数，因此不再出现两条乐器同色或沿用前面空轨造成整体偏序的问题。单元测试 `unique_track_colors_and_empty_track_cleanup` 对 1–24 条音轨检查生成颜色集合无重复。
+- **移除 0 音符音轨**：`MidiFile::remove_empty_tracks()` 会丢弃 `notes_by_track` 为空的轨道及对应 `tracks` 条目，重写剩余 `RawNote.track_index` 并重算 `total_notes`。`finish_ai_transcription` 在解析 MuScriptor MIDI 后先检查 `total_notes == 0`（为 0 时进入失败页并提示“没有识别到可用的音符”），否则调用 `remove_empty_tracks()` 再进入「修改与调整」。此时侧栏不会显示 0 音符的 `音轨 1`，底部草稿音轨数也会减少。
+- **落盘也清理**：将 `encode_adjusted_midi` 提升为 `pub(crate)`，`finish_ai_transcription` 在 native 写盘前用它把已过滤音轨的 `MidiFile` 重编码为 `cleaned_bytes`，因此 midishow 中的文件、内存缓存和后续试听/确认使用的是同一组非空音轨。旧的原样 MuScriptor 字节不再直接写盘。
+- **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` 全量 **43 passed; 0 failed**（新增颜色去重/空轨清理测试）。本轮未修改、未构建 Web 端，未做界面截图验证。

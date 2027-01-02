@@ -1869,7 +1869,23 @@ impl AppView {
             _ => "歌曲".to_string(),
         };
         match MidiFile::from_bytes(bytes, midi_name.clone()) {
-            Ok(midi) => {
+            Ok(mut midi) => {
+                if midi.total_notes == 0 {
+                    self.ai_transcription = AiTranscriptionState::Failed {
+                        source_name: Some(source_name),
+                        message: "MuScriptor 没有识别到可用的音符，请尝试换一首更清晰的音频。"
+                            .to_string(),
+                    };
+                    cx.notify();
+                    return;
+                }
+                midi.remove_empty_tracks();
+                #[cfg(not(target_family = "wasm"))]
+                let cleaned_bytes = ai_editor::encode_adjusted_midi(
+                    &midi,
+                    midi.bpm,
+                    midi.time_signature,
+                );
                 let midi = Arc::new(midi);
                 #[cfg(target_family = "wasm")]
                 let (midi_name, midi_path) = {
@@ -1896,7 +1912,8 @@ impl AppView {
                     (midi_name, midi_path)
                 };
                 #[cfg(not(target_family = "wasm"))]
-                let (midi_name, midi_path) = match self.write_ai_midi_to_disk(&midi_name, bytes) {
+                let (midi_name, midi_path) =
+                    match self.write_ai_midi_to_disk(&midi_name, &cleaned_bytes) {
                     Ok((midi_name, midi_path)) => (midi_name, midi_path),
                     Err(error) => {
                         self.ai_transcription = AiTranscriptionState::Failed {

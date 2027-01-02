@@ -326,6 +326,39 @@ impl MidiFile {
         });
         notes
     }
+
+    /// Remove tracks that contain no playable notes (conductor / empty tracks
+    /// produced by transcription models). Keeps `tracks` and `notes_by_track`
+    /// aligned, and rewrites each remaining note's track index.
+    pub fn remove_empty_tracks(&mut self) -> usize {
+        let original = self.notes_by_track.len();
+        if original == 0 {
+            return 0;
+        }
+        let mut notes_by_track = Vec::with_capacity(original);
+        let mut tracks = Vec::with_capacity(original);
+        for index in 0..original {
+            let notes = self.notes_by_track[index].clone();
+            if notes.is_empty() {
+                continue;
+            }
+            notes_by_track.push(notes);
+            tracks.push(self.tracks.get(index).cloned().unwrap_or_default());
+        }
+        let removed = original - notes_by_track.len();
+        if removed == 0 {
+            return 0;
+        }
+        for (index, notes) in notes_by_track.iter_mut().enumerate() {
+            for note in notes {
+                note.track_index = index;
+            }
+        }
+        self.total_notes = notes_by_track.iter().map(Vec::len).sum();
+        self.tracks = tracks;
+        self.notes_by_track = notes_by_track;
+        removed
+    }
 }
 
 #[derive(Debug)]

@@ -47,6 +47,7 @@ impl AppView {
         match self.active_tab {
             AppTab::Online => root = root.child(self.render_online_tab(window, cx)),
             AppTab::Ai => root = root.child(self.render_ai_tab(window, cx)),
+            AppTab::Settings => root = root.child(self.render_settings_tab(window, cx)),
             AppTab::Local => {
                 root = root.child(
                     div()
@@ -77,6 +78,7 @@ impl AppView {
             AppTab::Local => 0,
             AppTab::Online => 1,
             AppTab::Ai => 2,
+            AppTab::Settings => 3,
         };
         div()
             .h_flex()
@@ -94,10 +96,12 @@ impl AppView {
                     .child(Tab::new().label("本地内容"))
                     .child(Tab::new().label("联网内容"))
                     .child(Tab::new().label("AI音乐转MIDI"))
+                    .child(Tab::new().label("设置"))
                     .on_click(move |index, _window, cx| {
                         let active = match *index {
                             1 => AppTab::Online,
                             2 => AppTab::Ai,
+                            3 => AppTab::Settings,
                             _ => AppTab::Local,
                         };
                         view.update(cx, |this, cx| {
@@ -118,8 +122,446 @@ impl AppView {
                     .child(match self.active_tab {
                         AppTab::Online => "MidiShow 在线曲库 · 搜索并下载 MIDI",
                         AppTab::Ai => "AI 相关功能与内容",
+                        AppTab::Settings => "常用默认值 · 自动保存到本机配置",
                         AppTab::Local => "本地播放列表与演奏控制",
                     }),
+            )
+    }
+
+    fn render_settings_tab(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let playback = settings_card(
+            "播放与演奏",
+            "这些默认值会立即应用到当前播放引擎，并写入本机配置。",
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("默认播放模式"))
+                .child(
+                    ToggleGroup::new("settings-playmode-toggle")
+                        .w(px(560.))
+                        .with_size(Size::Medium)
+                        .outline()
+                        .segmented()
+                        .single()
+                        .child(ai_option_toggle(
+                            "settings-playmode-single",
+                            "单曲播放",
+                            self.config.play_mode == PlayMode::Single,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-playmode-single-loop",
+                            "单曲循环",
+                            self.config.play_mode == PlayMode::SingleLoop,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-playmode-list",
+                            "列表播放",
+                            self.config.play_mode == PlayMode::List,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-playmode-list-loop",
+                            "列表循环",
+                            self.config.play_mode == PlayMode::ListLoop,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-playmode-random",
+                            "随机播放",
+                            self.config.play_mode == PlayMode::Random,
+                        ))
+                        .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
+                            if let Some(index) = next.iter().position(|checked| *checked) {
+                                if let Some(mode) = PlayMode::ALL.get(index).copied() {
+                                    this.set_play_mode(mode, cx);
+                                }
+                            }
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("默认播放倍速"))
+                .child(
+                    ToggleGroup::new("settings-speed-toggle")
+                        .w(px(360.))
+                        .with_size(Size::Medium)
+                        .outline()
+                        .segmented()
+                        .single()
+                        .child(ai_option_toggle(
+                            "settings-speed-05",
+                            "0.5×",
+                            (self.config.speed - 0.5).abs() < 1e-6,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-speed-10",
+                            "1.0×",
+                            (self.config.speed - 1.0).abs() < 1e-6,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-speed-15",
+                            "1.5×",
+                            (self.config.speed - 1.5).abs() < 1e-6,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-speed-20",
+                            "2.0×",
+                            (self.config.speed - 2.0).abs() < 1e-6,
+                        ))
+                        .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
+                            for (speed, selected) in
+                                [0.5_f64, 1.0, 1.5, 2.0].into_iter().zip(next.iter())
+                            {
+                                if *selected {
+                                    this.set_speed_preset(speed, cx);
+                                    break;
+                                }
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child(format!("当前 {:.1}×", self.config.speed)),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("和弦演奏"))
+                .child(
+                    ai_option_toggle(
+                        "settings-decompose",
+                        "开启和弦分解",
+                        self.config.decompose,
+                    )
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.toggle_decompose(*checked, cx)
+                    })),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child("开启后同窗音符按音高依次弹出；关闭则同时按下"),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("延迟补偿"))
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-latency-minus")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("−10 ms")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.adjust_latency(-10, window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(px(76.))
+                                .text_align(TextAlign::Center)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{} ms", self.config.latency_comp_ms)),
+                        )
+                        .child(
+                            Button::new("settings-latency-plus")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("+10 ms")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.adjust_latency(10, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-latency-zero")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("清零")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let current = this.config.latency_comp_ms as i64;
+                                    this.adjust_latency(-current, window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child("仅影响定时播放的提前触发量"),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("目标音域"))
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(settings_small_text("最低"))
+                        .child(
+                            Button::new("settings-pitch-min-down")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("−")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.adjust_pitch_min(-1, cx)
+                                })),
+                        )
+                        .child(settings_pitch_value(self.config.pitch_min))
+                        .child(
+                            Button::new("settings-pitch-min-up")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("+")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.adjust_pitch_min(1, cx)
+                                })),
+                        )
+                        .child(div().w(px(12.)))
+                        .child(settings_small_text("最高"))
+                        .child(
+                            Button::new("settings-pitch-max-down")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("−")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.adjust_pitch_max(-1, cx)
+                                })),
+                        )
+                        .child(settings_pitch_value(self.config.pitch_max))
+                        .child(
+                            Button::new("settings-pitch-max-up")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .label("+")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.adjust_pitch_max(1, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child(format!(
+                            "{} ↔ {} · 演奏时只映射此范围内的音符",
+                            self.config.pitch_min, self.config.pitch_max
+                        )),
+                ),
+        );
+
+        let ai_defaults = settings_card(
+            "AI 音乐转 MIDI 默认值",
+            "与「开始转换」步骤的运行设备和模型大小共用同一份配置。",
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("运行设备"))
+                .child(
+                    ToggleGroup::new("settings-ai-device-toggle")
+                        .w(px(208.))
+                        .with_size(Size::Medium)
+                        .outline()
+                        .segmented()
+                        .single()
+                        .child(ai_option_toggle(
+                            "settings-ai-device-cpu",
+                            "CPU",
+                            self.config.ai_device == AiDevice::Cpu,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-ai-device-gpu",
+                            "GPU",
+                            self.config.ai_device == AiDevice::Gpu,
+                        ))
+                        .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
+                            if next.first().copied().unwrap_or(false) {
+                                this.set_ai_device(AiDevice::Cpu, cx);
+                            } else if next.get(1).copied().unwrap_or(false) {
+                                this.set_ai_device(AiDevice::Gpu, cx);
+                            }
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("模型大小"))
+                .child(
+                    ToggleGroup::new("settings-ai-model-toggle")
+                        .w(px(312.))
+                        .with_size(Size::Medium)
+                        .outline()
+                        .segmented()
+                        .single()
+                        .child(ai_option_toggle(
+                            "settings-ai-model-small",
+                            "small",
+                            self.config.ai_model == AiModelSize::Small,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-ai-model-medium",
+                            "medium",
+                            self.config.ai_model == AiModelSize::Medium,
+                        ))
+                        .child(ai_option_toggle(
+                            "settings-ai-model-large",
+                            "large",
+                            self.config.ai_model == AiModelSize::Large,
+                        ))
+                        .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
+                            if next.first().copied().unwrap_or(false) {
+                                this.set_ai_model_size(AiModelSize::Small, cx);
+                            } else if next.get(1).copied().unwrap_or(false) {
+                                this.set_ai_model_size(AiModelSize::Medium, cx);
+                            } else if next.get(2).copied().unwrap_or(false) {
+                                this.set_ai_model_size(AiModelSize::Large, cx);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child("GPU 使用 CUDA 与 float16；模型越大越占内存"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(col(MUTED))
+                .child("修改会在下一次「开始转换」时自动生效；MuScriptor 后台在每次转录完成后自动释放，不会常驻占用内存。"),
+        );
+
+        let config_path = self.config_store.path.display().to_string();
+        let configuration = settings_card(
+            "配置文件与默认值",
+            "所有设置自动保存，无需手动应用。",
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("配置文件"))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(col(MUTED))
+                        .child(config_path),
+                ),
+        )
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("settings-open-config")
+                        .with_size(Size::Medium)
+                        .shadow_xs()
+                        .icon(IconName::FolderOpen)
+                        .label("打开配置文件夹")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_config_folder(cx))),
+                )
+                .child(
+                    Button::new("settings-reset-defaults")
+                        .with_size(Size::Medium)
+                        .shadow_xs()
+                        .label("恢复默认设置")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_settings_to_defaults(window, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child("重置上方播放与 AI 默认值；不会清空播放列表、键位映射、窗口尺寸或 MIDI 文件"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(col(FAINT))
+                .child(format!(
+                    "GO_MIDI! · Rust Studio    版本 {}",
+                    env!("CARGO_PKG_VERSION")
+                )),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .w_full()
+                    .max_w(px(1000.))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .px_4()
+                    .pt_1()
+                    .pb_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(col(TEXT))
+                                    .child("设置"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(col(MUTED))
+                                    .child("调整播放与 AI 转录的默认行为。修改会立即保存到本机配置，并在下次启动时继续生效。"),
+                            ),
+                    )
+                    .child(playback)
+                    .child(ai_defaults)
+                    .child(configuration),
             )
     }
 
@@ -2168,6 +2610,12 @@ impl AppView {
                 },
                 col(MUTED),
             )
+        } else if self.active_tab == AppTab::Settings {
+            (
+                "设置 · 修改会立即保存到 config.ini；播放列表、键位映射与 MIDI 文件不受影响"
+                    .to_string(),
+                col(MUTED),
+            )
         } else if self.snapshot.status == EngineStatus::Scheduled {
             if let Some(original) = self.schedule_original_target_ms {
                 let remaining = (original - NtpClock::global().now_unix_ms()).max(0.0);
@@ -2926,4 +3374,63 @@ fn ai_option_toggle(id: &'static str, label: &'static str, checked: bool) -> Tog
             .text_color(col(TEXT_SOFT))
             .font_weight(FontWeight::MEDIUM)
     }
+}
+
+fn settings_card(title: &'static str, description: &'static str) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .rounded(px(CARD_RADIUS))
+        .bg(col(SURFACE))
+        .border_1()
+        .border_color(col(BORDER_SOFT))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(col(TEXT))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(MUTED))
+                        .child(description),
+                ),
+        )
+}
+
+fn settings_label(label: &'static str) -> Div {
+    div()
+        .w(px(124.))
+        .flex_shrink_0()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(col(TEXT_SOFT))
+        .child(label)
+}
+
+fn settings_small_text(text: &'static str) -> Div {
+    div()
+        .text_size(px(10.5))
+        .text_color(col(MUTED))
+        .child(text)
+}
+
+fn settings_pitch_value(value: u8) -> Div {
+    div()
+        .w(px(28.))
+        .text_align(TextAlign::Center)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_family("Consolas")
+        .child(value.to_string())
 }

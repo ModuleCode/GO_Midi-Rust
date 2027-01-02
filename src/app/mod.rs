@@ -54,6 +54,7 @@ pub(crate) enum AppTab {
     Local,
     Online,
     Ai,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3949,6 +3950,19 @@ impl AppView {
         );
     }
 
+    fn set_play_mode(&mut self, mode: PlayMode, cx: &mut Context<Self>) {
+        if self.config.play_mode != mode {
+            self.config.play_mode = mode;
+            self.save_config_quiet(cx);
+            self.toast(
+                ToastKind::Info,
+                format!("默认播放模式 · {}", mode.label()),
+                cx,
+            );
+            cx.notify();
+        }
+    }
+
     fn toggle_decompose(&mut self, value: bool, cx: &mut Context<Self>) {
         self.config.decompose = value;
         self.apply_options(cx);
@@ -4066,6 +4080,38 @@ impl AppView {
         if let Err(error) = result {
             self.toast(ToastKind::Error, format!("无法打开配置目录：{error}"), cx);
         }
+    }
+
+    fn reset_settings_to_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = AppConfig::default();
+        self.config.play_mode = defaults.play_mode;
+        self.config.decompose = defaults.decompose;
+        self.config.speed = defaults.speed;
+        self.config.latency_comp_ms = defaults.latency_comp_ms;
+        self.config.pitch_min = defaults.pitch_min;
+        self.config.pitch_max = defaults.pitch_max;
+        self.config.ai_device = defaults.ai_device;
+        self.config.ai_model = defaults.ai_model;
+        self.engine.set_options(self.config.options());
+        self.engine.set_speed(self.config.speed);
+        let speed = self.config.speed;
+        self.speed_slider.update(cx, |state, cx| {
+            state.set_value(speed as f32, window, cx);
+        });
+        self.speed_input.update(cx, |state, cx| {
+            state.set_value(format!("{speed:.1}"), window, cx);
+        });
+        let latency = self.config.latency_comp_ms.to_string();
+        self.latency_input.update(cx, |state, cx| {
+            state.set_value(latency, window, cx);
+        });
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Info,
+            "已恢复默认设置；播放列表、键位映射和窗口尺寸保持不变",
+            cx,
+        );
+        cx.notify();
     }
 
     // ───────────────────────── 钢琴卷帘 / AB 循环 ─────────────────────────

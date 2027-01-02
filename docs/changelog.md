@@ -481,3 +481,10 @@
 - **列表标签**：`render_track_row` 在曲名与原有数字编号 Tag 后，对 `ai_generated_files` 命中的路径追加 GPUI Kit `Tag::custom`：浅绿底 `GREEN_DARK`、深绿字 `GREEN`、`Size::Small`、圆角 6px、SEMIBOLD，文字为「AI转换」；绿色标签只在 AI 生成的曲目上显示，联网下载或普通导入的曲目不会因为同名而获得标签。
 - **旧版曲目回填**：`backfill_ai_generated_files` 在 `AppView::new` 启动时扫描播放列表与 `last_file`，对未知来源的路径调用 `looks_like_legacy_ai_path`：文件名含 `(AI)`，或 `ai_editor::looks_like_ai_export`（读取文件 → `MidiFile::from_bytes` → `remove_empty_tracks` → 用当前 `encode_adjusted_midi` 重编码后与原始字节完全一致）识别旧版 AI 导出。这样之前手动改成 `花海.mid`、`海阔天空.mid`、`慌啥子嘛.mid` 的 AI 曲目也会标记；导入旧文件时同样补充记录。用现有 midishow 文件做过扫描，正确命中旧 AI 导出且未误标任何下载曲目。
 - **检查**：新增 `canonical_ai_export_is_recognized_for_legacy_backfill`（AI 编码可识别，普通 Format 0 MIDI 不会误标），并扩展配置字段往返测试；`cargo test --release --lib` **45 passed; 0 failed**。未构建 Web 端，未做界面截图实测。
+
+### 2027-01-03：新增顶部「设置」Tab
+
+- **页面入口**：`AppTab` 新增 `Settings`；TabBar 在「AI音乐转MIDI」后增加第四个「设置」标签（selected_index 3），右侧标题「常用默认值 · 自动保存到本机配置」，状态栏显示设置提示。`render_root` 接入 `render_settings_tab`，页面采用最大宽度 1000、`settings-scroll` 纵向滚动容器，三张卡片（播放与演奏、AI 音乐转 MIDI 默认值、配置文件与默认值）样式与全站浅色圆角卡片一致。
+- **可编辑配置**：新增 `set_play_mode` 保存并提示；默认播放模式用 5 项 segmented ToggleGroup（`PlayMode::ALL`），默认倍速用 0.5/1.0/1.5/2.0× ToggleGroup（复用 `set_speed_preset`），和弦分解 Toggle 复用 `toggle_decompose`，延迟补偿 −10/+10/清零复用 `adjust_latency`，目标音域最低/最高 −/+ 复用 `adjust_pitch_min` / `adjust_pitch_max`（立即 `engine.set_options`）。AI 默认设备/模型用独立 id 的 CPU/GPU 与 small/medium/large ToggleGroup，调用既有 `set_ai_device` / `set_ai_model_size`。所有修改即时写入配置。
+- **配置管理**：显示 `config_store.path` 并可「打开配置文件夹」（复用 `open_config_folder`）。新增 `reset_settings_to_defaults`：重置播放模式、和弦分解、倍速、延迟补偿、音域、AI 设备/模型为 `AppConfig::default()`，同步 `engine.set_options` / `engine.set_speed` / `speed_slider` / `speed_input` / `latency_input` 后保存并 Toast；播放列表、键位、窗口尺寸、MIDI 文件与 AI 生成来源标记保持不变。
+- **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` **45 passed; 0 failed**。未构建 Web 端，未做界面截图实测。

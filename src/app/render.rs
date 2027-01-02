@@ -1506,7 +1506,26 @@ impl AppView {
                                         .flex_shrink_0()
                                         .child(number.to_string())
                                         .into_any_element()
-                                    })),
+                                    }))
+                                    .children(
+                                        self.config
+                                            .ai_generated_files
+                                            .iter()
+                                            .any(|marked| marked == path)
+                                            .then(|| {
+                                                Tag::custom(
+                                                    col(GREEN_DARK),
+                                                    col(GREEN),
+                                                    col(GREEN_DARK),
+                                                )
+                                                .with_size(Size::Small)
+                                                .rounded(px(6.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .flex_shrink_0()
+                                                .child("AI转换")
+                                                .into_any_element()
+                                            }),
+                                    ),
                             )
                             .child(
                                 div()

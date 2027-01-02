@@ -474,3 +474,10 @@
 - **原因**：`online::playlist_file_matches` 对不带数字编号的文件名回退到归一化标题匹配。AI 音频转 MIDI 生成的 `海阔天空.mid` 没有 MidiShow ID，于是同名的所有在线结果（不同作者、不同轨数、不同 ID）都被误判为已下载，按钮变成不可点的「✓ 已下载」，无法下载其它版本。
 - **修复**：删除标题回退与 `title_key` / `numeric_bracket_suffix`；现在只匹配文件名末尾的 ` [MidiShow ID]` 后缀（忽略大小写），标题相同但 ID 不同、以及 AI 生成 / 手动导入 / 其它来源的无 ID 同名文件均不再视为在线结果已下载。`find_online_item_location` 与搜索结果按钮都走这一判定，因此这些行会正常显示「下载」；已下载的精确 ID 行仍可点「已下载」跳转载入。
 - **测试**：更新 `downloaded_match_requires_exact_midishow_id`：同名不同 ID 不匹配、无编号的 AI / 手动同名文件不匹配、相同 ID 即使改了标题前缀仍匹配。`cargo test --release --lib` **44 passed; 0 failed**。未构建 Web 端，未做界面截图实测。
+
+### 2027-01-03：曲目列表增加绿色「AI转换」来源标签
+
+- **持久化来源**：`AppConfig` 新增 `ai_generated_files: Vec<String>`，配置文件写入 `[AIGenerated] Count / File_i`。`finish_ai_transcription` 在 AI 导出成功并写入 `midishow` 后立即记录生成的绝对路径并保存配置；`rename_midi_file_by_path` 在 AI 完成页重命名或列表右键重命名时同步更新该路径，因此改标题后标签不会丢失。
+- **列表标签**：`render_track_row` 在曲名与原有数字编号 Tag 后，对 `ai_generated_files` 命中的路径追加 GPUI Kit `Tag::custom`：浅绿底 `GREEN_DARK`、深绿字 `GREEN`、`Size::Small`、圆角 6px、SEMIBOLD，文字为「AI转换」；绿色标签只在 AI 生成的曲目上显示，联网下载或普通导入的曲目不会因为同名而获得标签。
+- **旧版曲目回填**：`backfill_ai_generated_files` 在 `AppView::new` 启动时扫描播放列表与 `last_file`，对未知来源的路径调用 `looks_like_legacy_ai_path`：文件名含 `(AI)`，或 `ai_editor::looks_like_ai_export`（读取文件 → `MidiFile::from_bytes` → `remove_empty_tracks` → 用当前 `encode_adjusted_midi` 重编码后与原始字节完全一致）识别旧版 AI 导出。这样之前手动改成 `花海.mid`、`海阔天空.mid`、`慌啥子嘛.mid` 的 AI 曲目也会标记；导入旧文件时同样补充记录。用现有 midishow 文件做过扫描，正确命中旧 AI 导出且未误标任何下载曲目。
+- **检查**：新增 `canonical_ai_export_is_recognized_for_legacy_backfill`（AI 编码可识别，普通 Format 0 MIDI 不会误标），并扩展配置字段往返测试；`cargo test --release --lib` **45 passed; 0 failed**。未构建 Web 端，未做界面截图实测。

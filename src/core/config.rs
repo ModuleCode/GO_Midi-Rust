@@ -199,6 +199,9 @@ pub struct AppConfig {
     /// MuScriptor 推理设备与模型大小，供「开始转换」步骤的 Toggle 选择使用。
     pub ai_device: AiDevice,
     pub ai_model: AiModelSize,
+    /// Absolute paths of files written by the AI transcription editor. Persisted
+    /// separately from filenames so user renames keep the "AI转换" tag.
+    pub ai_generated_files: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -221,6 +224,7 @@ impl Default for AppConfig {
             window_height: 660.0,
             ai_device: AiDevice::Cpu,
             ai_model: AiModelSize::Large,
+            ai_generated_files: Vec::new(),
         }
     }
 }
@@ -453,6 +457,17 @@ fn parse_config(text: &str) -> Result<AppConfig> {
     if let Some(model) = doc.get(G, "AIModel").and_then(AiModelSize::parse) {
         config.ai_model = model;
     }
+    let ai_generated_count = doc
+        .get_i64("AIGenerated", "Count")
+        .unwrap_or(0)
+        .clamp(0, 100_000) as usize;
+    for index in 0..ai_generated_count {
+        if let Some(path) = doc.get("AIGenerated", &format!("File_{index}")) {
+            if !path.is_empty() && !config.ai_generated_files.iter().any(|item| item == path) {
+                config.ai_generated_files.push(path.to_owned());
+            }
+        }
+    }
     // v4 起默认显示 4 个通道并使用对应的紧凑窗口高度。旧配置里保存的窗口尺寸只来自
     // 旧默认值，升级时迁移为新的 1080×660；其余用户配置保持不动。
     let saved_version = doc
@@ -603,6 +618,13 @@ pub fn serialize_config(config: &AppConfig) -> String {
         }
         out.push('\n');
     }
+    if !config.ai_generated_files.is_empty() {
+        out.push_str("[AIGenerated]\n");
+        out.push_str(&format!("Count={}\n", config.ai_generated_files.len()));
+        for (index, path) in config.ai_generated_files.iter().enumerate() {
+            out.push_str(&format!("File_{index}={}\n", clean_value(path)));
+        }
+    }
     out
 }
 
@@ -661,6 +683,10 @@ mod tests {
         config.keymap_name = "我的映射".into();
         config.ai_device = AiDevice::Gpu;
         config.ai_model = AiModelSize::Small;
+        config.ai_generated_files = vec![
+            r"D:\音乐\AI 生成 曲目.mid".into(),
+            r"D:\音乐\测试 曲目.mid".into(),
+        ];
         let text = serialize_config(&config);
         let mut parsed = parse_config(&text).unwrap();
         parsed.sanitize();

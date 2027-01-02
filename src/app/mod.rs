@@ -340,6 +340,42 @@ fn normalize_ai_midi_stem(input: &str) -> Result<String, String> {
     Ok(stem.to_string())
 }
 
+/// Older releases did not persist AI origin. Recognize named legacy outputs and
+/// the byte-exact canonical export shape so already-renamed AI tracks also get
+/// the green label without guessing from a matching song title alone.
+fn backfill_ai_generated_files(config: &mut AppConfig) -> bool {
+    let mut candidates: Vec<String> = config
+        .playlists
+        .iter()
+        .flat_map(|playlist| playlist.files.iter().cloned())
+        .chain(config.last_file.iter().cloned())
+        .collect();
+    let mut seen = HashSet::new();
+    candidates.retain(|path| seen.insert(path.clone()));
+    let mut changed = false;
+    for path in candidates {
+        if config.ai_generated_files.iter().any(|known| known == &path) {
+            continue;
+        }
+        if looks_like_legacy_ai_path(&path) {
+            config.ai_generated_files.push(path);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn looks_like_legacy_ai_path(path: &str) -> bool {
+    let path_ref = Path::new(path);
+    let Some(file_name) = path_ref.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    file_name.to_ascii_lowercase().contains(" (ai)")
+        || std::fs::read(path_ref)
+            .ok()
+            .is_some_and(|bytes| ai_editor::looks_like_ai_export(&bytes, file_name))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerKind {
     Window(usize),
@@ -469,6 +505,9 @@ impl AppView {
         mut config: AppConfig,
         startup_notice: Option<String>,
     ) -> Self {
+        if backfill_ai_generated_files(&mut config) {
+            let _ = config_store.save(&config);
+        }
         let (keymap, effective_source, effective_name, keymap_notice) =
             load_configured_keymap(&config_store, &config);
         if effective_source != config.keymap_source || effective_name != config.keymap_name {
@@ -1963,6 +2002,15 @@ impl AppView {
                 let time_signature = midi.time_signature;
                 let track_count = midi.tracks.len();
                 self.midi_cache.insert(midi_path.clone(), midi);
+                if !self
+                    .config
+                    .ai_generated_files
+                    .iter()
+                    .any(|path| path == &midi_path)
+                {
+                    self.config.ai_generated_files.push(midi_path.clone());
+                    self.save_config_quiet(cx);
+                }
                 self.ai_edit = Some(ai_editor::AiEditorState::new(
                     midi_path.clone(),
                     bpm,
@@ -2870,6 +2918,17 @@ impl AppView {
             self.toast(ToastKind::Warning, "没有新增 MIDI 文件（重复或格式不支持）", cx);
             return;
         }
+        for path in &added {
+            if !self
+                .config
+                .ai_generated_files
+                .iter()
+                .any(|known| known == path)
+                && looks_like_legacy_ai_path(path)
+            {
+                self.config.ai_generated_files.push(path.clone());
+            }
+        }
         let count = added.len();
         self.save_config_quiet(cx);
         if self.loaded_path.is_none() {
@@ -3428,6 +3487,13 @@ impl AppView {
                 }
             }
         }
+        let mut ai_marker_changed = false;
+        for marked in &mut self.config.ai_generated_files {
+            if marked == old_path {
+                *marked = new_path.clone();
+                ai_marker_changed = true;
+            }
+        }
         let was_loaded = self.loaded_path.as_deref() == Some(old_path);
         if was_loaded {
             self.loaded_path = Some(new_path.clone());
@@ -3467,7 +3533,7 @@ impl AppView {
             }
             _ => {}
         }
-        if playlist_changed {
+        if playlist_changed || ai_marker_changed {
             self.save_config_quiet(cx);
         }
         Ok(Some(new_name))

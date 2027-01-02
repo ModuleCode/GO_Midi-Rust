@@ -171,6 +171,121 @@ function installAudioBridge() {
   window.addEventListener("keydown", unlockAudio, { capture: true });
 }
 
+function aiMidiNameFromFile(name) {
+  const base = (name.replace(/\.[^.]+$/, "") || "AI 歌曲")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .trim()
+    .slice(0, 60);
+  return `${base || "AI 歌曲"} (AI).mid`;
+}
+
+function installAiBridge(wasm) {
+  let aiBusy = false;
+  let aiWorker = null;
+  const fail = (message) => {
+    aiBusy = false;
+    wasm.aiTranscriptionFailed(String(message ?? "AI 识别失败"));
+  };
+
+  async function transcribe(file) {
+    aiBusy = true;
+    wasm.aiTranscriptionStarted(file.name);
+    wasm.aiTranscriptionProgress(0, "正在读取音频…");
+    try {
+      const encoded = await file.arrayBuffer();
+      if (encoded.byteLength === 0) throw new Error("音频文件为空");
+      const AudioContextClass = window.AudioContext ?? window.webkitAudioContext;
+      if (!AudioContextClass) throw new Error("当前浏览器不支持音频解码");
+      const decodeContext = new AudioContextClass({ sampleRate: 22050 });
+      let decoded;
+      try {
+        decoded = await decodeContext.decodeAudioData(encoded);
+      } finally {
+        await decodeContext.close?.();
+      }
+      if (decoded.duration > 600) {
+        throw new Error("音频超过 10 分钟，暂不适合在浏览器内转换");
+      }
+      let samples;
+      if (decoded.sampleRate === 22050) {
+        samples = new Float32Array(decoded.length);
+        for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
+          const data = decoded.getChannelData(channel);
+          for (let i = 0; i < decoded.length; i++) {
+            samples[i] += data[i] / decoded.numberOfChannels;
+          }
+        }
+      } else {
+        const offline = new OfflineAudioContext(
+          1,
+          Math.max(1, Math.ceil(decoded.duration * 22050)),
+          22050,
+        );
+        const source = offline.createBufferSource();
+        source.buffer = decoded;
+        source.connect(offline.destination);
+        source.start();
+        samples = (await offline.startRendering()).getChannelData(0).slice();
+      }
+      wasm.aiTranscriptionProgress(0.04, "正在加载 AI 识别模型…");
+      aiWorker = new Worker(new URL("./ai-transcribe-worker.js", import.meta.url), {
+        type: "module",
+      });
+      aiWorker.onmessage = (event) => {
+        const message = event.data ?? {};
+        if (message.type === "progress") {
+          wasm.aiTranscriptionProgress(
+            Number(message.value) || 0,
+            String(message.stage || "正在识别音符…"),
+          );
+        } else if (message.type === "done") {
+          aiBusy = false;
+          aiWorker?.terminate();
+          aiWorker = null;
+          wasm.aiTranscriptionFinished(message.midiName, message.midiBytes);
+        } else if (message.type === "error") {
+          aiWorker?.terminate();
+          aiWorker = null;
+          fail(message.message || "AI 识别失败");
+        }
+      };
+      aiWorker.onerror = (event) => {
+        aiWorker?.terminate();
+        aiWorker = null;
+        fail(event.message || "AI 识别线程发生错误");
+      };
+      aiWorker.postMessage(
+        { type: "transcribe", samples, midiName: aiMidiNameFromFile(file.name) },
+        [samples.buffer],
+      );
+    } catch (error) {
+      fail(error?.message ?? error);
+    }
+  }
+
+  globalThis.__goMidiChooseAiSong = () => {
+    if (aiBusy) return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".mp3,.wav,.ogg,.flac,.m4a,.aac,audio/*";
+    input.style.display = "none";
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      input.remove();
+    };
+    input.addEventListener("cancel", cleanup);
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      cleanup();
+      if (file) void transcribe(file);
+    });
+    document.body.appendChild(input);
+    input.click();
+  };
+}
+
 function showError(error) {
   console.error("GO_MIDI! Web failed to initialize:", error);
   if (!loading) return;
@@ -204,6 +319,7 @@ async function start() {
   const wasm = await import("./go_midi_rust.js");
   await wasm.default();
   installMidiImportBridge(wasm);
+  installAiBridge(wasm);
   wasm.run();
   loading?.remove();
 }

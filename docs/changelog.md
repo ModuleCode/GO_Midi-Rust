@@ -297,3 +297,18 @@
 - 验证：Web 版在 Edge 159 headless WebGL2、1622×1036 与 1000×740 视口下确认 Tab 位置在「联网内容」之后，点击可切换到占位页并正常切回「当前内容」「联网内容」；桌面 Release 已重建为 20,583,936 字节并完成启动/关闭冒烟验证，Windows `cargo test` 仍为 39 passed。
 
 ![顶部新增「AI相关内容」Tab](preview-web-ai-tab.png)
+
+### 2027-01-02：AI相关内容页支持上传歌曲生成 MIDI
+
+- 「AI相关内容」不再是占位页：点击「上传歌曲」打开浏览器文件选择器，支持 MP3 / WAV / OGG / FLAC / M4A（最长 10 分钟）。主线程用 `AudioContext` 解码为 22.05 kHz 单声道，模块 Worker (`web/ai-transcribe-worker.js`) 在浏览器本地运行 Spotify Basic Pitch 1.0.1 神经网络模型，识别音符后编码为单轨 120 BPM MIDI。音频不会上传到服务器；首次分析会从 jsDelivr 加载 Basic Pitch / TensorFlow.js 与模型，因此需要联网。
+- Web 端新增 `aiTranscriptionStarted / Progress / Finished / Failed` wasm 导出事件与 `AppView.ai_transcription` 状态：上传后显示识别进度，完成后进入「MIDI 已生成，要放到哪个列表？」界面，并显示文件名、音符数、时长与来源。点击「选择播放列表」弹出与在线下载相同的播放列表菜单（`选择播放列表` → `默认列表 · N 首`）；选择当前列表会立即载入，选择其它列表则只加入该列表，完成后显示「已加入『…』」提示。
+- AI 生成的 MIDI 通过 `MidiFile::from_bytes` 解析后存入 `midi_cache`，虚拟路径为 `AI MIDI/<文件名> (AI).mid`；加入当前播放列表后可直接播放。生成结果是实验性转录，可能包含识别误差。桌面版目前显示提示「AI 音乐转 MIDI 目前仅在 Web 版可用」。
+- **验证**（Edge 159 headless WebGL2，1622×1036）：上传 4 秒合成旋律 `ai-test-melody.wav`，界面显示「分析中 8%」与进度条；任务完成后显示 `ai-test-melody (AI).mid · 15 个音符 · 时长 00:04`，点击「选择播放列表」出现 `默认列表 · 0 首` 菜单项，选择后当前列表显示 `AI MIDI · 00:04 · 15 音符 · 1 音轨`，点击播放 1.9 秒后进度为 `00:02`。控制台无 JS/WASM 错误。WASM 22.49 MB，Windows `cargo test` 39 passed。
+
+![AI 音乐转 MIDI 上传页](preview-web-ai-upload.png)
+
+![AI 正在识别歌曲与进度](preview-web-ai-progress.png)
+
+![AI 生成 MIDI 后选择播放列表](preview-web-ai-menu.png)
+
+![AI 生成的 MIDI 加入播放列表并播放](preview-web-ai-saved.png)

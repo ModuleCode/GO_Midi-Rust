@@ -32,6 +32,7 @@ if (Test-Path $OutDir) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Copy-Item (Join-Path $repo "web\index.html") (Join-Path $OutDir "index.html") -Force
 Copy-Item (Join-Path $repo "web\main.js") (Join-Path $OutDir "main.js") -Force
+Copy-Item (Join-Path $repo "web\ai-transcribe-worker.js") (Join-Path $OutDir "ai-transcribe-worker.js") -Force
 Copy-Item (Join-Path $repo "web\README.md") (Join-Path $OutDir "README.md") -Force
 
 & $wasmBindgen $wasm --out-dir $OutDir --target web --no-typescript

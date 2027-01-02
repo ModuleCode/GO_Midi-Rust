@@ -257,7 +257,7 @@ cargo install wasm-bindgen-cli --version 0.2.132 --locked
 powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 ```
 
-Web 版支持**本地 MIDI 导入、真实播放进度和 MidiShow 在线搜索/下载**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。切换到「联网内容」可搜索 MidiShow 曲库，下载到所选播放列表并直接载入播放（下载文件同样只保存在页面内存中）。顶部第三个 Tab「AI相关内容」当前为占位页，后续可接入 AI 功能。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出与 NTP 仍不可用；导入/下载的文件和设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](../web/README.md)，截图见 [`docs/preview-web.png`](preview-web.png)。
+Web 版支持**本地 MIDI 导入、真实播放进度、MidiShow 在线搜索/下载和 AI 音乐转 MIDI**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。切换到「联网内容」可搜索 MidiShow 曲库，下载到所选播放列表并直接载入播放。顶部「AI相关内容」允许上传 MP3 / WAV / OGG / FLAC / M4A 音频，在浏览器 Worker 中以 Spotify Basic Pitch 识别音符并生成 MIDI，完成后通过下拉菜单选择要加入的播放列表。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出与 NTP 仍不可用；导入、下载和 AI 生成的文件及设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](../web/README.md)，截图见 [`docs/preview-web.png`](preview-web.png)。
 
 ![GO_MIDI! WebAssembly 版](preview-web.png)
 
@@ -269,7 +269,7 @@ GO_Midi-Rust/（仓库根目录）
 ├── build.rs                   编译时嵌入图标资源
 ├── app.ico / app.rc           多尺寸应用图标与资源脚本
 ├── assets/                    图标预览资源
-├── web/                       index.html、main.js、OFL 字体与 Web 说明
+├── web/                       index.html、main.js、AI 转写 Worker、OFL 字体与 Web 说明
 ├── samples/                   原创示例 MIDI
 ├── scripts/build-web.ps1      wasm32-unknown-unknown + wasm-bindgen 构建脚本
 ├── scripts/generate_samples.py

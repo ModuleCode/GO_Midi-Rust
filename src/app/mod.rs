@@ -53,6 +53,28 @@ pub(crate) enum AppTab {
     Ai,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AiTranscriptionState {
+    Idle,
+    Working {
+        source_name: String,
+        stage: String,
+        progress: f32,
+    },
+    Ready {
+        source_name: String,
+        midi_name: String,
+        midi_path: String,
+        note_count: usize,
+        duration: f64,
+        added_to: Option<String>,
+    },
+    Failed {
+        source_name: Option<String>,
+        message: String,
+    },
+}
+
 /// 播放列表 Combobox 的选项：带文件夹图标、名称与曲目数量。
 #[derive(Clone)]
 pub(crate) struct PlaylistComboItem {
@@ -354,6 +376,7 @@ pub struct AppView {
     pub(crate) online_search_rx: Option<Receiver<SearchOutcome>>,
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
+    pub(crate) ai_transcription: AiTranscriptionState,
     pub(crate) speed_input: Entity<InputState>,
     pub(crate) speed_slider: Entity<SliderState>,
     pub(crate) progress_slider: Entity<SliderState>,
@@ -885,6 +908,7 @@ impl AppView {
             online_search_rx: None,
             online_downloading_id: None,
             online_download_rx: None,
+            ai_transcription: AiTranscriptionState::Idle,
             speed_input,
             speed_slider,
             progress_slider,
@@ -1368,6 +1392,7 @@ impl AppView {
         {
             self.engine.web_tick();
             self.poll_web_midi_imports(cx);
+            self.poll_web_ai_events(cx);
         }
         self.ensure_channel_controls(window, cx);
         let mut redraw = false;
@@ -1584,6 +1609,162 @@ impl AppView {
                 cx,
             );
         }
+        cx.notify();
+    }
+
+    fn start_ai_song_upload(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            if matches!(self.ai_transcription, AiTranscriptionState::Working { .. }) {
+                return;
+            }
+            crate::web::choose_ai_song();
+            cx.notify();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.toast(ToastKind::Info, "AI 音乐转 MIDI 目前仅在 Web 版可用", cx);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn poll_web_ai_events(&mut self, cx: &mut Context<Self>) {
+        use crate::web::WebAiEvent;
+
+        let events = crate::web::take_web_ai_events();
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                WebAiEvent::Started { name } => {
+                    self.ai_transcription = AiTranscriptionState::Working {
+                        source_name: name,
+                        stage: "准备音频…".to_string(),
+                        progress: 0.0,
+                    };
+                }
+                WebAiEvent::Progress { value, stage } => {
+                    if let AiTranscriptionState::Working {
+                        stage: current_stage,
+                        progress,
+                        ..
+                    } = &mut self.ai_transcription
+                    {
+                        *progress = value;
+                        *current_stage = stage;
+                    }
+                }
+                WebAiEvent::Done { midi_name, bytes } => {
+                    let source_name = match &self.ai_transcription {
+                        AiTranscriptionState::Working { source_name, .. } => source_name.clone(),
+                        _ => "歌曲".to_string(),
+                    };
+                    match MidiFile::from_bytes(&bytes, midi_name.clone()) {
+                        Ok(midi) => {
+                            let midi = Arc::new(midi);
+                            let mut midi_path = format!("AI MIDI/{midi_name}");
+                            if self.midi_cache.contains_key(&midi_path) {
+                                let stem = Path::new(&midi_name)
+                                    .file_stem()
+                                    .and_then(|stem| stem.to_str())
+                                    .unwrap_or("AI 歌曲");
+                                let extension = Path::new(&midi_name)
+                                    .extension()
+                                    .and_then(|ext| ext.to_str())
+                                    .unwrap_or("mid");
+                                let mut counter = 2usize;
+                                loop {
+                                    let candidate =
+                                        format!("AI MIDI/{stem} ({counter}).{extension}");
+                                    if !self.midi_cache.contains_key(&candidate) {
+                                        midi_path = candidate;
+                                        break;
+                                    }
+                                    counter += 1;
+                                }
+                            }
+                            let note_count = midi.total_notes;
+                            let duration = midi.length;
+                            self.midi_cache.insert(midi_path.clone(), midi);
+                            self.ai_transcription = AiTranscriptionState::Ready {
+                                source_name,
+                                midi_name,
+                                midi_path,
+                                note_count,
+                                duration,
+                                added_to: None,
+                            };
+                            self.toast(
+                                ToastKind::Success,
+                                format!("MIDI 已生成 · {note_count} 个音符"),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            self.ai_transcription = AiTranscriptionState::Failed {
+                                source_name: Some(source_name),
+                                message: format!("生成的 MIDI 无法读取：{}", short_error(&error)),
+                            };
+                        }
+                    }
+                }
+                WebAiEvent::Failed { message } => {
+                    let source_name = match &self.ai_transcription {
+                        AiTranscriptionState::Working { source_name, .. } => {
+                            Some(source_name.clone())
+                        }
+                        _ => None,
+                    };
+                    self.ai_transcription =
+                        AiTranscriptionState::Failed { source_name, message };
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn add_ai_generated_to_playlist(
+        &mut self,
+        playlist_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, midi_name)) = (match &self.ai_transcription {
+            AiTranscriptionState::Ready {
+                midi_path,
+                midi_name,
+                ..
+            } => Some((midi_path.clone(), midi_name.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(playlist_name) = self
+            .config
+            .playlists
+            .get(playlist_index)
+            .map(|playlist| playlist.name.clone())
+        else {
+            self.toast(ToastKind::Warning, "目标播放列表不存在", cx);
+            return;
+        };
+        let added = self.config.playlists[playlist_index].add_file(path.clone());
+        if playlist_index == self.config.current_playlist {
+            self.load_track(path.clone(), false, cx);
+        }
+        if let AiTranscriptionState::Ready { added_to, .. } = &mut self.ai_transcription {
+            *added_to = Some(playlist_name.clone());
+        }
+        self.save_config_quiet(cx);
+        self.toast(
+            ToastKind::Success,
+            if added {
+                format!("已加入播放列表「{playlist_name}」：{midi_name}")
+            } else {
+                format!("播放列表「{playlist_name}」已包含：{midi_name}")
+            },
+            cx,
+        );
         cx.notify();
     }
 

@@ -117,7 +117,320 @@ impl AppView {
             )
     }
 
-    fn render_ai_tab(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Div {
+    fn render_ai_tab(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let status_pill = match &self.ai_transcription {
+            AiTranscriptionState::Idle => {
+                pill("本地 AI 识别", col(BLUE_DARK), col(BLUE))
+            }
+            AiTranscriptionState::Working { progress, .. } => pill(
+                format!("分析中 {:.0}%", progress.clamp(0.0, 1.0) * 100.0),
+                col(AMBER_DARK),
+                col(AMBER),
+            ),
+            AiTranscriptionState::Ready { .. } => {
+                pill("MIDI 已生成", col(GREEN_DARK), col(GREEN))
+            }
+            AiTranscriptionState::Failed { .. } => {
+                pill("转换失败", col(ROSE_DARK), col(ROSE))
+            }
+        };
+        let body = match &self.ai_transcription {
+            AiTranscriptionState::Idle => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .rounded(px(CARD_RADIUS))
+                .bg(col(SURFACE))
+                .border_1()
+                .border_color(col(BORDER_SOFT))
+                .child(icon(IconName::Bot, 48., col(FAINT)))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(col(TEXT_SOFT))
+                        .child("上传一首歌，生成 MIDI"),
+                )
+                .child(
+                    div()
+                        .max_w(px(560.))
+                        .text_size(px(12.))
+                        .text_color(col(MUTED))
+                        .text_align(TextAlign::Center)
+                        .child(
+                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。AI 会在浏览器里识别其中的音符，并生成可直接播放的 MIDI 文件。",
+                        ),
+                )
+                .child(
+                    Button::new("ai-upload-song")
+                        .with_size(Size::Medium)
+                        .shadow_xs()
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label("上传歌曲")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.start_ai_song_upload(cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .max_w(px(580.))
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .text_align(TextAlign::Center)
+                        .child(
+                            "音频只在浏览器本地解码与识别，不会上传到服务器。首次分析需联网加载 Spotify Basic Pitch 模型。",
+                        ),
+                ),
+            AiTranscriptionState::Working {
+                source_name,
+                stage,
+                progress,
+            } => {
+                let progress = progress.clamp(0.0, 1.0);
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(col(SURFACE))
+                    .border_1()
+                    .border_color(col(BORDER_SOFT))
+                    .child(icon(IconName::LoaderCircle, 44., col(ACCENT)))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("AI 正在分析歌曲…"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(col(MUTED))
+                            .child(truncate(source_name, 64)),
+                    )
+                    .child(
+                        div()
+                            .w(px(460.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(col(SURFACE_3))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(460. * progress))
+                                    .rounded_full()
+                                    .bg(col(ACCENT)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(11.))
+                            .text_color(col(MUTED))
+                            .child(stage.clone())
+                            .child(format!("{:.0}%", progress * 100.0)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(FAINT))
+                            .child("正在后台识别旋律，请保持页面打开…"),
+                    )
+            }
+            AiTranscriptionState::Ready {
+                source_name,
+                midi_name,
+                note_count,
+                duration,
+                added_to,
+                ..
+            } => {
+                let playlist_choices: Vec<(usize, String, usize)> = self
+                    .config
+                    .playlists
+                    .iter()
+                    .enumerate()
+                    .map(|(index, playlist)| {
+                        (index, playlist.name.clone(), playlist.files.len())
+                    })
+                    .collect();
+                let current_playlist = self.config.current_playlist;
+                let menu_view = view.clone();
+                let save_button = Button::new("ai-save-to-playlist")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .primary()
+                    .icon(IconName::FolderOpen)
+                    .label("选择播放列表")
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
+                        let mut menu = menu
+                            .min_w(px(220.))
+                            .max_w(px(360.))
+                            .label("把 MIDI 放到哪个列表？")
+                            .separator();
+                        for (index, playlist_name, count) in &playlist_choices {
+                            let view = menu_view.clone();
+                            let target = *index;
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("{}  ·  {} 首", playlist_name, count))
+                                    .checked(target == current_playlist)
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.add_ai_generated_to_playlist(target, cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    });
+                let added_notice = if let Some(playlist_name) = added_to {
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(11.))
+                        .text_color(col(GREEN))
+                        .child(icon(IconName::CircleCheck, 14., col(GREEN)))
+                        .child(format!("已加入「{playlist_name}」"))
+                } else {
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(col(FAINT))
+                        .child("选择当前列表会立即载入曲目；选择其它列表则只加入该列表。")
+                };
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(col(SURFACE))
+                    .border_1()
+                    .border_color(col(BORDER_SOFT))
+                    .child(icon(IconName::FileText, 46., col(GREEN)))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("MIDI 已生成，要放到哪个列表？"),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(col(TEXT_SOFT))
+                                    .child(truncate(midi_name, 64)),
+                            )
+                            .child(pill(
+                                format!("{note_count} 个音符"),
+                                col(BLUE_DARK),
+                                col(BLUE),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(col(MUTED))
+                            .child(format!(
+                                "来源：{}  ·  时长 {}",
+                                truncate(source_name, 44),
+                                format_time(*duration)
+                            )),
+                    )
+                    .child(save_button)
+                    .child(added_notice)
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(FAINT))
+                            .text_align(TextAlign::Center)
+                            .child("Spotify Basic Pitch 本地识别，音频不会上传。生成结果是实验性转录，可能包含识别误差。"),
+                    )
+                    .child(
+                        Button::new("ai-upload-another")
+                            .with_size(Size::Medium)
+                            .shadow_xs()
+                            .icon(IconName::Plus)
+                            .label("换一首")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.start_ai_song_upload(cx)),
+                            ),
+                    )
+            }
+            AiTranscriptionState::Failed {
+                source_name,
+                message,
+            } => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .rounded(px(CARD_RADIUS))
+                .bg(col(SURFACE))
+                .border_1()
+                .border_color(col(BORDER_SOFT))
+                .child(icon(IconName::TriangleAlert, 42., col(ROSE)))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(col(TEXT_SOFT))
+                        .child("生成 MIDI 失败"),
+                )
+                .when_some(source_name.clone(), |this, source| {
+                    this.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(col(MUTED))
+                            .child(truncate(&source, 64)),
+                    )
+                })
+                .child(
+                    div()
+                        .max_w(px(620.))
+                        .text_size(px(11.5))
+                        .text_color(col(MUTED))
+                        .text_align(TextAlign::Center)
+                        .child(message.clone()),
+                )
+                .child(
+                    Button::new("ai-upload-retry")
+                        .with_size(Size::Medium)
+                        .shadow_xs()
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label("重新上传")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.start_ai_song_upload(cx)),
+                        ),
+                ),
+        };
         div()
             .flex()
             .flex_col()
@@ -132,45 +445,30 @@ impl AppView {
                     .h_flex()
                     .items_center()
                     .justify_between()
+                    .gap_4()
                     .flex_shrink_0()
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(TEXT_SOFT))
-                            .child("AI相关内容"),
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(col(TEXT_SOFT))
+                                    .child("AI 音乐转 MIDI"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(col(MUTED))
+                                    .child("上传一首歌，自动识别音符并生成 MIDI"),
+                            ),
                     )
-                    .child(pill("敬请期待", col(AMBER_DARK), col(AMBER))),
+                    .child(status_pill),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .rounded(px(CARD_RADIUS))
-                    .bg(col(SURFACE))
-                    .border_1()
-                    .border_color(col(BORDER_SOFT))
-                    .child(icon(IconName::Bot, 36., col(FAINT)))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(col(TEXT_SOFT))
-                            .child("AI相关内容"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(col(MUTED))
-                            .text_align(TextAlign::Center)
-                            .child("这里将展示与 AI 相关的功能与内容。"),
-                    ),
-            )
+            .child(body)
     }
 
     fn render_online_tab(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1501,7 +1799,24 @@ impl AppView {
                 col(MUTED),
             )
         } else if self.active_tab == AppTab::Ai {
-            ("AI相关内容 · 敬请期待".into(), col(MUTED))
+            (
+                match &self.ai_transcription {
+                    AiTranscriptionState::Idle => {
+                        "AI 音乐转 MIDI · 上传歌曲即可在浏览器内识别并生成 MIDI".to_string()
+                    }
+                    AiTranscriptionState::Working { stage, progress, .. } => format!(
+                        "AI 音乐转 MIDI · {stage} · {:.0}%",
+                        progress.clamp(0.0, 1.0) * 100.0
+                    ),
+                    AiTranscriptionState::Ready { .. } => {
+                        "AI 音乐转 MIDI · MIDI 已生成，请选择要放入的播放列表".to_string()
+                    }
+                    AiTranscriptionState::Failed { .. } => {
+                        "AI 音乐转 MIDI · 生成失败".to_string()
+                    }
+                },
+                col(MUTED),
+            )
         } else if self.snapshot.status == EngineStatus::Scheduled {
             if let Some(original) = self.schedule_original_target_ms {
                 let remaining = (original - NtpClock::global().now_unix_ms()).max(0.0);

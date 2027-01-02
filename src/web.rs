@@ -23,11 +23,23 @@ extern "C" {
 
     #[wasm_bindgen(js_name = __goMidiAudioReset)]
     fn js_audio_reset();
+
+    #[wasm_bindgen(js_name = __goMidiChooseAiSong)]
+    fn js_choose_ai_song();
+}
+
+#[derive(Debug)]
+pub(crate) enum WebAiEvent {
+    Started { name: String },
+    Progress { value: f32, stage: String },
+    Done { midi_name: String, bytes: Vec<u8> },
+    Failed { message: String },
 }
 
 thread_local! {
     static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
     static PENDING_MIDI_IMPORTS: RefCell<Vec<(String, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    static PENDING_AI_EVENTS: RefCell<Vec<WebAiEvent>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Opens the browser's file picker for MIDI files. The picker callback in
@@ -48,6 +60,52 @@ pub(crate) fn web_audio_event(
 
 pub(crate) fn web_audio_reset() {
     js_audio_reset();
+}
+
+pub(crate) fn choose_ai_song() {
+    js_choose_ai_song();
+}
+
+pub(crate) fn take_web_ai_events() -> Vec<WebAiEvent> {
+    PENDING_AI_EVENTS.with(|events| events.borrow_mut().split_off(0))
+}
+
+#[wasm_bindgen(js_name = aiTranscriptionStarted)]
+pub fn ai_transcription_started(name: &str) {
+    PENDING_AI_EVENTS.with(|events| {
+        events.borrow_mut().push(WebAiEvent::Started {
+            name: name.to_owned(),
+        });
+    });
+}
+
+#[wasm_bindgen(js_name = aiTranscriptionProgress)]
+pub fn ai_transcription_progress(value: f32, stage: &str) {
+    PENDING_AI_EVENTS.with(|events| {
+        events.borrow_mut().push(WebAiEvent::Progress {
+            value: value.clamp(0.0, 1.0),
+            stage: stage.to_owned(),
+        });
+    });
+}
+
+#[wasm_bindgen(js_name = aiTranscriptionFinished)]
+pub fn ai_transcription_finished(midi_name: &str, bytes: &[u8]) {
+    PENDING_AI_EVENTS.with(|events| {
+        events.borrow_mut().push(WebAiEvent::Done {
+            midi_name: midi_name.to_owned(),
+            bytes: bytes.to_vec(),
+        });
+    });
+}
+
+#[wasm_bindgen(js_name = aiTranscriptionFailed)]
+pub fn ai_transcription_failed(message: &str) {
+    PENDING_AI_EVENTS.with(|events| {
+        events.borrow_mut().push(WebAiEvent::Failed {
+            message: message.to_owned(),
+        });
+    });
 }
 
 pub(crate) fn take_pending_midi_imports() -> Vec<(String, Vec<u8>)> {

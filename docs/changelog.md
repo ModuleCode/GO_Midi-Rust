@@ -1,0 +1,299 @@
+# 更新记录
+
+> 详细迭代历史。项目入口见 [README](../README.md)。
+
+### 2027-01-01：双 Tab、MidiShow 联网搜索、已下载标记与试听模式
+
+本轮更新把界面从「本地播放列表 + 自动演奏」扩展为「在线找歌 → 下载管理 → 本机试听 → 游戏演奏」的完整流程。
+
+#### 1. 顶部双 Tab（GPUI Kit `TabBar`）
+
+- 在标题栏下方最顶部新增 GPUI Kit `TabBar`，包含 **当前内容** 与 **联网内容** 两个标签，使用 Underline 变体与 `Size::Medium`；当前选中的标签有下划线并随点击切换。
+- **当前内容** 是原来的本地界面：播放列表、播放控制、进度条、倍速/目标音域、延迟补偿、通道设置、定时与状态栏全部保留，原有功能不变。
+- **联网内容** 是新增的 MidiShow 搜索页，不再显示本地播放列表，但仍共享底部状态栏（BPM、权限、操作提示）。
+- 默认激活「当前内容」；页签选择不写入配置，重启后默认回到当前内容。切换页签不会停止正在进行的播放，也不会修改当前播放列表或配置；切回当前内容后状态保留。
+
+#### 2. MidiShow 在线搜索
+
+- 搜索框位于联网内容页顶部，占位提示为「搜索 MidiShow 的 MIDI、作者…」；按 Enter 或点击 **搜索** 发起查询。空关键词会提示输入；请求进行中按钮显示「搜索中…」并暂时禁用，避免重复提交。
+- 搜索在后台线程中请求，界面线程通过 `mpsc` 通道取回结果，每 33ms 的 UI 轮询处理一次；网络请求不会阻塞界面。返回时校验请求序号，旧请求的结果不会覆盖新搜索。
+- 结果列表使用白色卡片，每行从左到右显示序号、曲名、作者、时长、下载量、音轨数、文件大小，以及右侧操作按钮；缺失的作者/元数据显示为「未知作者」或 `?`，不会让整页解析失败（中转接口的评分等字段可能返回 `null`，已做兼容）。
+- 每页 20 条；状态行显示当前关键词、页码与结果数量；有上一页/下一页和页码，只有本页返回 20 条时才启用下一页。
+- 联网内容页为空、搜索中、无结果、请求失败各有独立占位状态；服务端返回的 HTTP 错误、额度错误或解析错误会显示为页面内错误。
+- 点击某行的 **下载** 后，后台先请求 `POST /api/fetch` 获取文件地址，再 GET 下载；校验文件以 `MThd` MIDI 文件头开头后，保存到配置目录旁的 `midishow/<清洗后的曲名> [<MidiShow id>].mid`（最多 60 个字符，过滤 Windows 非法文件名字符）。下载完成后自动加入**当前播放列表**并载入到播放器，状态栏提示「已下载并加入当前播放列表：…」；切换回当前内容即可看到已载入的曲目。
+- 联网内容的页面底部常驻数据来源说明。
+
+> **关于数据接口**：`www.midishow.com` 当前没有公开 JSON API，且直接对程序发起 HTTP 请求会返回 Cloudflare 403（实测搜索页 `/search/result` 为「Just a moment…」）。因此客户端实际通过社区公开中转服务 `https://midishow.tdgzs.top` 的 `/api/search` 与 `/api/fetch` 读取 **midishow.com 曲库**的搜索结果和文件。该中转有每日下载额度限制，额度用尽时会显示服务端错误；这一限制与「不是官方 API」的事实已在界面底部和本 README 中明确标注。
+
+#### 3. 已下载标记
+
+- 搜索结果若已存在于**任意播放列表**（不只是当前列表），该行右侧的「下载」按钮会替换成可点击的 **✓ 已下载** 按钮，避免重复下载；**点击它会切回「当前内容」、跳到对应播放列表，并选中/载入该曲目（不自动播放；列表会自动滚动到该行）**。
+- 匹配规则按优先级：
+  1. **MidiShow ID 后缀**：检查播放列表文件名（去掉扩展名）是否以 ` [<id>]` 结尾，例如 `雪的梦幻 Snow dreams [15025].mid`；大小写不敏感；
+  2. **标题回退匹配（仅无编号文件）**：只对文件名**没有** ` [数字]` 后缀的手动导入文件，把标题去掉 `.mid`/`.midi`、转小写并只保留字母数字后比较。**文件名带编号但编号与当前结果不一致时，绝不按标题回退**——例如 `我的世界 [131478].mid` 不会被当作另一个同名结果 `我的世界 [159745]` 的已下载文件。
+- 标记在渲染时根据当前配置实时计算：下载成功加入播放列表后立即出现；从播放列表移除对应曲目后，回到联网内容页会重新显示「下载」。
+- 标记复用 GPUI Kit 的 `Button`（`Size::Medium`、`IconName::Check`、`label("已下载")`），**高度、圆角、字体和内边距与「下载」按钮完全一致**；背景和边框为 `#D3F3DF`，文字与图标为深绿色 `#0F766E`。按钮带「点击跳到所在播放列表并选中这首曲目」tooltip，通过 `on_click` 调用跳转逻辑。
+- **播放列表编号 Tag**：文件名末尾的 MidiShow 编号不再直接显示在歌名末尾的方括号里，而是提取为纯数字 GPUI Kit `Tag`，紧跟在**歌名后面**。Tag 使用 `Size::Small`、6px 圆角、半粗体数字，背景和边框为 `#EFF6FF`，文字为 `#0369A1`；无编号的本地曲目保持原样。只改变显示：磁盘文件名、搜索匹配与「已下载」的 ID/标题回退匹配继续使用原文件名；拖拽浮层显示去掉编号后的歌名。
+
+![播放列表：歌名后的编号 Tag](preview-number-tag.png)
+
+#### 4. 试听模式（内置 MIDI 播放器）
+
+- 在播放控制栏「单音模式」右侧新增 **试听模式** 按钮（麦克风图标），使用 GPUI Kit Medium 按钮；关闭时为普通 Default 样式，开启时为 Primary 黑色高亮。悬停提示可查看说明。
+- 开启试听模式后，正常的 **播放 / 暂停 / 继续 / 停止 / 上一曲 / 下一曲**、进度条拖动、倍速、AB 循环、列表自动切歌与 F12 全局热键都驱动内置 MIDI 试听播放器。
+- 试听直接播放所选 MIDI 的**原始音符事件**：全部音轨、原音高、时值、通道、力度和 Program（乐器音色）；不经过键位映射、目标音域、移调和通道窗口，**不会向任何游戏窗口发送模拟按键**。
+- 音频输出使用 Windows 自带的 **Microsoft GS Wavetable Synth**（WinMM MIDI 输出），不需要外部播放器。打开 MIDI 设备失败时状态栏会给出错误并关闭试听状态，方便检查系统是否启用了 MIDI 合成器。
+- 暂停、停止、跳转、AB 回绕、重载曲目、列表切歌、自然结束和退出时会复位 MIDI 输出并清空正在发声的音符，避免卡音；播放速度/AB 循环/定时等由现有播放引擎时间轴统一驱动。
+- 切换试听模式会先停止当前演奏并提示，避免在演奏和试听之间中途切换；试听模式不写入配置，重启后默认关闭。
+
+#### 5. 主要实现位置
+
+| 内容 | 文件 |
+|---|---|
+| 双 Tab 界面、联网内容页、已下载标记外观 | `src/app/render.rs` |
+| 联网搜索状态、后台请求、下载入列表、试听模式开关 | `src/app/mod.rs` |
+| MidiShow 接口请求、结果解析、下载、已下载匹配 | `src/app/online.rs` |
+| Windows MIDI 合成器输出（打开/发送/复位/关闭） | `src/core/audition.rs` |
+| 试听事件生成、播放线程与试听/按键输出切换 | `src/core/engine.rs` |
+
+#### 6. 验收摘要
+
+- `cargo test`：**39 项全部通过**。
+- 联网内容实测：搜索「雪」返回 20 条结果；下载「雪的梦幻 Snow dreams」生成 `[15025]` 文件并加入当前播放列表、自动载入；含 ID 匹配与标题匹配的曲目显示「✓ 已下载」。
+- 试听模式实测：加载 19 秒示例曲目后开启试听并播放，按钮保持黑色高亮、状态栏显示「正在通过内置 MIDI 播放器试听所选 MIDI（不向游戏发送按键）」、进度按倍速/时间正常推进；停止和关闭试听模式后恢复正常按键模式。
+- 完整构建信息、Release 文件大小/SHA-256 与未验证项见 [`docs/verification.md`](verification.md)。
+
+### 2027-01-02：删除图标统一为垃圾桶
+
+- 全项目盘点并替换了所有旧的「方框 ✕」删除图标：播放列表顶部的 **删除** 按钮，以及每个曲目行末尾的移除按钮。两处现在都使用 GPUI Kit 完整图标目录中的 `gpui_kit::assets::IconName::Trash`（Lucide 垃圾桶图标）。
+- 原来的组件默认图标集合不包含 `Trash`，因此 `main.rs` 的资产源从 `gpui_kit::assets::Assets` 切换为 `gpui_kit::assets::AllAssets`（内嵌完整 Lucide 图标目录）。`round_button` 辅助函数改为接受 `impl Into<Icon>`，从而兼容默认图标与完整目录图标；按钮尺寸、颜色、点击逻辑、tooltip/无障碍标签均保持不变。
+- 去重检查确认项目里已无 `IconName::Delete` 使用；对话框的关闭 `✕`、在线结果操作等其它图标保持不变。
+
+![删除操作统一为垃圾桶图标](preview-trash-icons.png)
+
+### 2027-01-02：点击下载先选择目标播放列表（Picker 菜单）
+
+- 「联网内容」中尚未下载的搜索结果的 **下载** 按钮改为打开 GPUI Kit `DropdownMenu` + `PopupMenu` 下拉 Picker，不再直接加入当前列表。菜单位于按钮下方、右边缘对齐，标题为「下载到播放列表」，分隔线下列出**软件中当前的全部播放列表**；每项显示 `列表名 · N 首`，与当前激活列表一致的那一项带 ✓ 选中标记。
+- 选择任意菜单项后，才开始后台下载并保存到该目标列表。目标列表的索引与名称会随下载任务一起保存；完成时如果索引失效会按列表名重新查找，若目标列表已被删除则提示错误并告知文件保存位置。
+- **选择当前播放列表**：沿用原流程，下载完成后加入当前列表、载入到播放器并写入 `LastFile`，Toast 显示「已下载并加入当前播放列表：曲名」。
+- **选择其它播放列表**：只把下载文件加入目标列表并保存配置，Toast 显示「已下载到播放列表「列表名」：曲名」；当前列表、已载入曲目与 `LastFile` 保持不变，不会悄悄切换列表。
+- 下载完成后「已下载」判定仍覆盖全部播放列表，因此无论下载到哪个列表，该搜索结果都会显示绿色 **✓ 已下载**。下载期间按钮仍禁用，防止重复请求；菜单的打开/关闭、键盘导航和点击外部关闭由 GPUI Kit 的 Popup 组件负责。
+
+### 2027-01-02：修复同名但不同曲目被误标「已下载」
+
+- **问题原因**：旧匹配逻辑在 ID 后缀不匹配时会去掉文件的 ` [数字]` 编号，再拿歌名去比较。于是文件 `我的世界 [131478].mid` 会让另一个同名但不同 MidiShow 曲目（例如 `我的世界 [159745]`）也被标成「✓ 已下载」。
+- **修复规则**：先比较文件名末尾的精确 MidiShow ID；**只要文件名带有 ` [数字]` 后缀且编号与当前结果不同，就直接视为另一首曲目，不再回退到标题比较**。只有文件名没有数字编号的手动导入文件，才继续用去掉扩展名、标点与大小写差异后的标题做回退匹配。
+- 新增回归测试 `downloaded_match_never_falls_back_to_title_for_different_ids`，覆盖「同名不同 ID 不匹配」「相同 ID 匹配」「无编号手动文件按标题回退」三种情况；测试总数 **39 项，全部通过**。
+
+![修复后：同名但不同 ID 的曲目不再互相误标](preview-online-match-fixed.png)
+
+### 2027-01-02：点击「✓ 已下载」跳转到播放列表并选中曲目
+
+- 「✓ 已下载」Button 已从不可点击改为可点击，并加上 tooltip「点击跳到所在播放列表并选中这首曲目」。点击后：
+  1. 当前页从「联网内容」切回「当前内容」；
+  2. 根据匹配结果找到曲目所在的播放列表，切换到该列表并清空本地曲目搜索框；
+  3. 选中并载入对应曲目（同单击曲目行，只载入、**不自动播放**）；
+  4. 把曲目列表滚动到该曲目，确保高亮行在可视区域中。
+- 位置解析不再只返回「是否已下载」：`online::playlist_file_matches(stem, item)` 供 UI 的已下载判定与 `AppView::find_online_item_location` 共用，返回 `(播放列表索引, 曲目索引)`。沿用精确 MidiShow ID 优先、带编号文件绝不按标题回退、只有无编号手动文件才标题匹配的规则。
+- 为播放列表增加 `ScrollHandle`（`track_scroll` / `.track_scroll(&self.track_scroll)`），跳转时调用 `scroll_to_item(track_index)`。由于跳转前清空了搜索框，列表恢复为完整顺序，索引与原始曲目序号一致。
+- 调试版真实窗口验证：临时测试配置从 `CurrentIndex=0`（洛克王国主题音乐）开始，搜索「我的世界」后点击第 08 行 `我的世界 [131478]` 的「✓ 已下载」；界面切回「当前内容」并切换到该曲目所在列表「我的世界 · 5 首」，最后一行 `我的世界 [131478]` 高亮并显示「已载入」；配置文件 `CurrentIndex` 由 0 变为 1、`LastFile` 变为该文件。过程未自动开始播放。39 项单元测试通过。
+
+![点击已下载跳转并选中对应曲目](preview-jump-downloaded.png)
+
+### 2027-01-02：通道数量改为随曲目轨道动态变化
+
+- 通道不再固定为 8 个，也不再随固定数组渲染。加载含 **N 个可播放（非空）音轨** 的 MIDI 时，通道数为 **N + 1**：`通道1` 固定为「全部音轨」通道，`通道2…N+1` 按 MIDI 真实音轨顺序依次绑定到每条非空音轨（音轨下拉显示真实的 `04 · ...` 等编号）；未载入曲目时只显示 1 个全部音轨通道。
+- 新增 `playable_track_indices()`（筛掉 `note_count == 0` 的空音轨）、`visible_channel_count()`、`active_channels()` 与 `sync_channels_for_midi()`：每次加载另一首曲目时，通道 0 设 `track=None`，其余通道设到对应的非空音轨索引；重复载入同一首不重置。**只有当前 N+1 个可见通道送入 Engine**，窗口/移调/启用状态仍按通道槽位保存。
+- 通道配置数组只增不减：曲目变短时多余通道仅隐藏、不参与本次播放，切回较长曲目时复用原先的窗口/移调等设置；需要新槽位时默认停用并继承通道 1 的目标窗口。配置文件原先固定 8 个 `[Channel_N]` 的限制已取消：解析时会读取文件中任意数量的 Channel 段（上限保护 4096），保存时也不再 `.take(8)`；`sanitize` 只保证至少有 1 个通道。对应新增配置测试 `config_roundtrips_more_than_eight_dynamic_channels`。
+- 动态通道新增时通过 `ensure_channel_controls(window, cx)` 补齐该通道的 `Combobox`（窗口/音轨）、移调 `NumberInput` 及事件订阅，`poll_runtime` 每轮先补齐控件再同步选项。展开区最高 `168px` 并启用 `overflow_y_scroll`，通道超过 8 个（4 行）时可在区域内纵向滚动，避免挤掉下方功能。
+- 调试版真实窗口验证：载入 `星河练习曲.mid`（5 条 MIDI 轨道，其中第 1 条为空轨、4 条可播放）展开后显示 5 个通道：通道 1 全部音轨，通道 2–5 分别绑定真实音轨 02–05；载入 `DNF 迷妄之塔 Illusiontower (Full Version) [75166].mid`（14 条 MIDI 轨道、10 条可播放）显示 11 个通道，通道 2 起映射真实音轨 04、05、…、14；配置文件自动扩展为 `[Channel_0]`…`[Channel_10]`，track 为 `-1` + `3,4,5,6,7,8,9,10,12,13`。展开视图截图见下。
+- **39 项单元测试全部通过**。
+
+![动态通道：5 条总轨中 4 条可播放，因此显示 5 个通道](preview-dynamic-channels.png)
+
+![14 条总轨中 10 条可播放，展开区显示 11 个通道并可在区域内滚动](preview-dynamic-channels-long.png)
+
+### 2027-01-02：空音轨保留在音轨下拉中并置灰
+
+- 音轨下拉不再过滤 `note_count == 0` 的空音轨，而是按 MIDI 原始轨道顺序列出 **全部音轨**；空音轨仍然显示真实的 `01 · 音轨 1（0 音符）` 等编号与名称，但整行文字为浅灰色且不可选择。
+- 新增 GPUI Kit Combobox 项类型 `TrackComboItem`（`SearchableListItem<Value = Option<usize>>`）：`None` 表示「全部音轨」，`Some(index)` 表示真实 MIDI 音轨索引；`empty` 为真时 `disabled()` 返回 `true` 且 `render()` 使用 `FAINT` 灰色。所有音轨下拉实体类型改为 `SearchableVec<TrackComboItem>`，Change 事件直接读取 `Option<usize>` 值，不再通过标签字符串反查轨道。
+- 空音轨只用于下拉展示，**不占通道、不参与自动通道映射**：通道数量与「全部音轨 + 每条非空音轨」的绑定仍使用 `playable_track_indices()`。点击空音轨选项不会改变通道的 Track 值（实测点击灰色的 `01 · 音轨 1（0 音符）` 后配置仍为 `Track=-1`，菜单保持打开、选中的「全部音轨」✓ 未变）。
+- 调试版真实窗口验证：载入 14 条 MIDI 轨道的曲目后，音轨下拉显示灰色 `01 · 音轨 1（0 音符）`、`02 · 音轨 2（0 音符）`、`03 · Hypersonic 2（0 音符）`，随后 `04 · This Midi By Silgm（516 音符）` 等正常深色可选；截图见下。39 项单元测试通过。
+
+![空音轨保留下拉中并显示为灰色不可选](preview-empty-tracks-gray.png)
+
+### 2027-01-02：曲目行播放/暂停图标同步 · 删除最后一个列表重置为「默认列表」
+
+- **曲目行末尾按钮随播放状态切换**：`render_track_row` 根据 `is_loaded && status == Playing` 选择 `IconName::Pause` 或 `IconName::Play`，并设置对应 tooltip（暂停 / 播放）。正在播放的行显示暂停图标；点击该行按钮时 `play_track_row` 检测到当前正在播放的正是这首曲目，会调用 `engine.pause()` 并刷新快照，图标恢复为播放；再次点击从暂停位置继续。点击其它行的播放按钮仍会载入并播放对应曲目，主导航栏与 F12 的播放/暂停行为保持原样。
+- **删除最后一个播放列表时的重置逻辑**：当 `config.playlists.len() <= 1`，确认对话框改为提示「这是最后一个播放列表。确认后将清空其中的曲目并重置名称为『默认列表』；磁盘上的 MIDI 文件不会被删除。」，确认按钮为「删除并重置」。确认后不再弹出「至少需要保留一个播放列表」的拒绝提示，而是清空该列表的曲目、把名称设为「默认列表」、保持 `current_playlist = 0`，清空搜索框并调用 `unload_current`（停止播放、清空已载入曲目和 `LastFile`、同步动态通道），保存配置并提示「播放列表已重置为『默认列表』」。
+- 调试版真实窗口验证：加载示例曲目并点击播放后，曲目行右侧按钮由 ▶ 变为暂停图标；另一组测试配置仅有一个播放列表「默认列表 · 1 首」，点击顶部垃圾桶图标后弹出新的确认说明，点击「删除并重置」后界面显示「默认列表 · 0 首」和空列表占位，配置为 `Count=1`、`[Playlist_0] Name=默认列表`、`FileCount=0`、`CurrentIndex=0`，且 `LastFile` 已移除。39 项单元测试通过。
+
+![播放时曲目行按钮切换为暂停](preview-row-pause-icon.png)
+
+![删除最后一个播放列表后重置为「默认列表」](preview-last-playlist-reset.png)
+
+### 2027-01-02：底部工具栏与速度/音域行上下位置对调
+
+- `render_root` 的本地内容排列由「播放列表 → 播放控制 → 进度条 → 倍速/音域/延迟补偿行 → 通道区 → 底部工具栏」调整为「播放列表 → 播放控制 → 进度条 → 底部工具栏 → 倍速/音域/延迟补偿行 → 通道区」。
+- 底部工具栏（加载键位、保存键位、重置键位、当前键位名、NTP、定时输入与按钮）现在位于原来的速度行上方；速度行（倍速、目标音域、延迟补偿、展开通道、当前文件名）位于其下方。「展开通道」后的通道折叠区仍紧贴速度行，展开时显示在速度行与状态栏之间。
+- 仅调整布局顺序，未改动任何按钮/输入框的行为、尺寸、阴影、间距与状态逻辑；窗口高度不变。调试版真实窗口截图见下，39 项单元测试通过。
+
+![工具栏与速度行位置已对调](preview-tool-row-order.png)
+
+### 2027-01-02：倍速改为按钮 + Picker 菜单，提供 2.0× 到 0.5× 的档位
+
+- 倍速控件从播放控制行「试听模式」右侧的白底宽 `NumberInput` 改为与「随机播放」按钮同款的 GPUI Kit `Button`：使用默认白底样式、`shadow_xs`、`with_size(Size::Medium)`、左 `Gauge` 速度表图标（与倍速内容匹配，替换原来的 `ChevronsUpDown`），按钮文字为 `倍速 {当前值:.1}×`。
+- 点击按钮用 `dropdown_menu_with_anchor(Anchor::TopLeft, ...)` 弹出 Picker 菜单：`label("播放倍速")`、分隔线、四个 `PopupMenuItem` 选项依次为 `2.0×`、`1.5×`、`1.0×`、`0.5×`，当前档 `checked(true)` 显示 ✓。点击选项调用新增的 `set_speed_preset(speed, cx)`：更新 `config.speed`、调用 `engine.set_speed(speed)`、`save_config_quiet` 保存 `Speed`，并 Toast「播放倍速 · 2.0×」；按钮文字随 `config.speed` 更新。
+- 下方速度行仍从「目标音域」开始，后面是延迟补偿、展开通道与当前文件名；它不再含倍速输入框。旧的隐藏 `speed_input` / `speed_slider` 状态保留在 `AppView` 中但不再渲染，由新按钮取代交互入口。
+- 调试版真实窗口验证：按钮左侧为 `Gauge` 速度表图标，按钮文字为「倍速 当前值×」；点击后菜单显示标题「播放倍速」、四项 2.0× / 1.5× / 1.0× / 0.5×，当前档带 ✓（截图记录为 2.0× 选中态）。选择其他档位后菜单关闭，按钮文字、Toast 与测试配置 `Speed` 同步更新。截图见下；39 项单元测试通过。
+
+![倍速按钮与 Picker 菜单](preview-speed-in-toolbar.png)
+
+### 2027-01-02：倍速按钮前移到「下一曲」之后、播放模式按钮之前
+
+- 在 `render_transport_row` 中，把「下一曲」后的临时空白 `div().w(px(2.))` 换成与其它工具栏一致的 `Self::render_toolbar_separator()`（1px × 19px，`BORDER` 颜色，左右 `mx_1`）。
+- 整段 `speed-menu` 按钮（`Gauge` 图标、倍速文字与 Picker 菜单）从「试听模式」后面移到该分隔线之后、`mode-cycle`（播放模式）按钮之前。新的播放控制行顺序为：`上一曲 → 播放/暂停 → 停止 → 下一曲 → 竖分隔线 → 倍速 → 播放模式 → 单音模式/和弦分解 → 试听模式 → 弹性留白 → F12 状态`。
+- 倍速按钮的样式、`Gauge` 图标、Picker 菜单四档（2.0× / 1.5× / 1.0× / 0.5×）、`set_speed_preset` 的逻辑均未改动。调试版真实窗口验证：分隔线可见，`倍速 1.0×` 按钮位于其右侧、`单曲循环` 按钮左侧；截图见下。39 项单元测试通过。
+
+![倍速按钮位于分隔线后、播放模式按钮前](preview-speed-position.png)
+
+### 2027-01-02：目标音域/延迟补偿移至底部工具栏，NTP 与定时行下移
+
+- 将「目标音域 最小↔最大」组、其后的竖分隔线与「延迟补偿」组从 `render_speed_pitch_row` 整体移入 `render_bottom_row`，紧接在 `加载键位 / 保存键位 / 重置键位` 和当前键位名之后，即红圈所指位置。目标音域与延迟补偿的标签、NumberInput 尺寸（100/108px）、浅灰样式、范围与原有回调全部不变。
+- 1080px 宽度下把两组控件同时塞入底部工具栏后，右侧 NTP/定时会被挤出窗口（实测被裁切），因此把 **NTP 状态胶囊、竖分隔线、「定时」标签、定时输入框、定时按钮** 整组移到下一行左侧（原目标音域/延迟补偿所在行）；同行的右侧仍是竖分隔线、「展开通道 / 收起通道」按钮与文件图标/文件名。NTP 时钟状态计算（`NtpClock::global()`、`ntp_text`、`toggle_schedule`）一并移入 `render_speed_pitch_row`。
+- 调整后的两行：① `加载键位 / 保存键位 / 重置键位` + 当前键位名 + `目标音域` + `延迟补偿`；② `NTP 状态` + `定时输入 / 定时按钮` + 弹性留白 + `展开通道` + 当前文件名。通道折叠区仍紧接在第二行下方。已移除底部行多余的 `div().flex_1()`；`render_bottom_row` 的 window 参数改名为 `_window`。
+- 调试版真实窗口（1080×660 与最小 1000×600）验证：目标音域、延迟补偿、NTP、定时输入与定时按钮全部完整显示，无截断；截图见下。39 项单元测试通过。
+
+![目标音域和延迟补偿已移到键位名之后，NTP/定时下移一行](preview-pitch-latency-moved.png)
+
+### 2027-01-02：目标音域改用 GPUI Kit Slider 的 Range 模式
+
+- 移除目标音域的最小/最大两个 `NumberInput` 及中间的 `↔` 文本；改为 `SliderState` + `Slider` 的 Range 双滑块：`SliderState::new().min(0.0).max(127.0).step(1.0).default_value((config.pitch_min as f32, config.pitch_max as f32))`，在底部工具栏的「目标音域」标签后以 `168px` 宽度显示，右侧用 Consolas `11.5px` 实时显示 `最小 ↔ 最大`（如 `48 ↔ 83`）。
+- 新增 `AppView.pitch_range_slider: Entity<SliderState>`，并删除旧的 `pitch_min_input` / `pitch_max_input` 字段、初始化与 InputEvent 订阅；Range Slider 的 `SliderEvent::Change | Release` 将 `SliderValue::Range(start, end)` 四舍五入为 `u8` 并限制在 0–127 内，更新 `config.pitch_min/max`、调用 `engine.set_options(config.options())`、保存配置并刷新只读数值。`SliderValue` 自身保证 start ≤ end，额外做一次 min/max 交换防护。
+- 切换键位预设时调用新的 `sync_pitch_slider(window, cx)`（原 `sync_pitch_inputs`）把预设音域写回 Range Slider 的两个滑块。范围仍为 `0–127`、步进 `1`，只影响智能移调范围。
+- 调试版真实窗口验证：默认 `48 ↔ 84`；点击轨道高端后最大值变为 `110`，读数变为 `48 ↔ 110`，测试配置 `PitchMin=48`、`PitchMax=110`，证明拖动/点击与配置同步正常。截图见下；39 项单元测试通过。
+
+![目标音域 Range Slider](preview-pitch-range-slider.png)
+
+### 2027-01-02：底部功能区改为 GPUI Kit GroupBox 左中右三块
+
+- 将原来的两行工具控件合并为一行三个并排的 GPUI Kit `GroupBox`（默认 Normal 变体加自定义白底 `SURFACE`、1px `BORDER_SOFT` 边框、8px 圆角、`shadow_xs`、`pt_1 px_2 pb_2` 紧凑内边距、`gap_1`），每块都有 10.5px 半粗体灰标题：
+  - 左「键位」：第一行 `加载键位` / `保存键位` / `重置键位`（按钮间距改为 `gap_1`），第二行显示当前键位名。
+  - 中「音域 · 延迟 · 定时」：第一行目标音域双滑块 Range Slider（宽度从 168 调为 150px 以适配三栏）、`48 ↔ 84` 读数、竖分隔线、延迟补偿 NumberInput；第二行 NTP 状态胶囊、竖分隔线、`定时` 标签、定时输入框与 `定时/取消定时` 按钮。
+  - 右「通道与信息」：第一行 `展开通道 / 收起通道` 按钮，第二行文件图标 + 当前文件名（省略号截断）。右侧栏宽 200px、左侧栏宽 292px，中间栏弹性占用剩余宽度。
+- 新函数 `render_control_groups` 取代原 `render_bottom_row` / `render_speed_pitch_row` 两个行函数，`render_root` 只保留一次调用；`render_channels_collapsible` 仍紧随三块下方。所有按钮、Range Slider、NTP/定时输入与通道展开逻辑沿用原有代码，未改动行为。
+- 调试版真实窗口验证：1080×660 下左中右标题与全部控件完整显示；最小 1000×600 下三栏也完整不溢出，截图见下。39 项单元测试通过。
+
+![底部 GroupBox 左中右三块](preview-control-groups.png)
+
+### 2027-01-02：通道按钮移到播放控制行，文件信息移到状态栏
+
+- 把 `channels-toggle` 按钮（展开/收起通道）从右侧「通道与信息」GroupBox 移到 `render_transport_row` 的 `试听模式` 按钮之后、弹性留白/F12 状态之前，即红圈位置。按钮样式、Chevron 图标与 `channels_expanded` 切换逻辑不变；展开后按钮文案从「展开通道」变为「收起通道」，通道条继续显示在两个 GroupBox 下方。
+- 把 `current_file` 的 `FileText` 图标与文件名从右侧 GroupBox 移到底部状态栏右侧、BPM 之前（绿圈位置）。信息槽宽 170px，`justify_end()` 使文本靠近 BPM，`min_w_0`/`overflow_hidden`/`truncate` 保留省略号截断；无已载入文件时仍显示「未选择文件」。
+- 右侧 GroupBox 的内容已全部移出，因此删除 `info_group` 及外层右栏，底部保留左「键位」与右侧自适应宽度的「音域 · 延迟 · 定时」两个 GroupBox。
+- 调试版真实窗口验证：播放控制行中 `试听模式` 右侧显示 `展开通道`，点击后切换为 `收起通道` 并显示通道条；状态栏右侧 `FileText 星河练习曲` 紧邻 `BPM: 96 | 4/4` 左侧。39 项单元测试通过。截图见下（展开态）。
+
+![通道按钮位于试听模式右侧、文件信息位于状态栏 BPM 前](preview-toggle-status-expanded.png)
+
+### 2027-01-02：底部改为参考图的单行圆角工具栏
+
+- 将两个并排 GroupBox 改为**一个无标题的横向 GPUI Kit `GroupBox`**：白底 `SURFACE`、1px `BORDER_SOFT` 边框、8px 圆角、`shadow_xs`、`p_2` 内边距；内部只有一条 `h_flex` 行，按参考图用 `render_toolbar_separator()` 竖线分成四段：
+  - 左段：`加载键位` / `保存键位` / `重置键位` 三个按钮；当前键位名从单独一行移入「加载键位」的 tooltip。
+  - 音域段：`音域` 标签 → 数值读数（如 `48 ↔ 84`）→ 宽 120px 的 Range Slider（双滑块）。
+  - 延迟补偿段：原来的 11px 标签 + NumberInput + `ms`，保持浅灰无边框外观。
+  - 定时段：NTP 胶囊、`定时` 标签、100px 定时输入框、`定时 / 取消定时` 按钮全部排在同一行。
+- 移除了 GroupBox 的标题、左右栏容器及两行布局。下方状态栏保持原样（左侧状态提示，右侧文件信息 + BPM + 权限入口）；通道展开按钮仍在播放控制行的「试听模式」右侧。
+- 调试版真实窗口验证：1000×740 与 1080×660 下单行工具栏全部控件完整显示、不溢出；截图见下。39 项单元测试通过。
+
+![底部单行圆角工具栏](preview-bottom-dock.png)
+
+### 2027-01-02：音域区改为只读显示
+
+- 从底部单行工具栏的音域段移除 `Slider`（120px Range 双滑块），只保留 11px「音域」标签与 11.5px Consolas 的当前范围读数（例如 `音域 48 ↔ 84`）。读数后面直接是竖分隔线与延迟补偿段。
+- 删除 `AppView.pitch_range_slider` 字段与 `SliderState` 创建代码、`SliderEvent` 订阅、`sync_pitch_slider` 同步方法，以及切换键位预设时的同步调用；音域不再有任何界面设置入口。
+- 音域仍由 `config.pitch_min/pitch_max` 驱动显示，加载键位预设时自动设为对应范围（FF14 `48–84`、燕云十六声 `48–83`），`engine.set_options(config.options())` 继续按该范围做智能移调；配置文件中的 `PitchMin` / `PitchMax` 字段保留。
+- 调试版真实窗口验证：工具栏显示 `音域 48 ↔ 84 | 延迟补偿 …`，滑块不再出现；39 项单元测试通过。截图见下。
+
+![音域只显示当前范围，没有滑块](preview-pitch-display-only.png)
+
+### 2027-01-02：单音模式 / 和弦分解按钮加上图标
+
+- 在 `decompose_button` 的 `.label(...)` 前增加 `.icon(...)`：`config.decompose == true` 时使用共享 Lucide 图标 `gpui_kit::assets::IconName::Music`（双音符，对应和弦分解），否则使用 `gpui_kit::assets::IconName::Music2`（单个带符尾音符，对应单音模式）。
+- 图标位于按钮文字左侧，随模式切换同步变化；按钮的选中 Primary 黑色样式、点击切换、`toggle_decompose` 与 `config.decompose` 保存逻辑不变。
+- 调试版真实窗口验证：默认单音模式显示单音符图标 +「单音模式」；`Decompose=1` 时显示双音符 +「和弦分解」。39 项单元测试通过。
+
+![单音模式按钮带单音符图标](preview-mode-single.png)
+
+![和弦分解按钮带双音符图标](preview-mode-chord.png)
+
+### 2027-01-02：定时与 NTP 顺序互换，最右端 Toggle 加状态文字
+
+- 底部单行工具栏中，延迟补偿后的顺序改成 **`定时` 标签 → 定时输入框 → `定时 / 取消定时` 按钮 → NTP 状态胶囊**（NTP 原先在前）。
+- 最右端的 GPUI Kit 按钮式 Toggle 仍通过 `div().flex_1()` 始终靠右；新增随状态变化的文字：未展开显示「打开通道」+ `ChevronDown`，展开后显示「收起通道」+ `ChevronUp`。`Toggle::…checked(self.channels_expanded).label(...).icon(...).on_click(...)`，点击仍切换 `channels_expanded` 并驱动 `Collapsible`。
+- 为在 1000px 宽度下容纳 Toggle 的状态文字且不挤压定时输入框，底部工具栏行间距从 `gap_2` 调为 `gap_1`。
+- 调试版真实窗口验证：1080×660 与 1000×740 下 NTP 在定时控件右侧，Toggle 仍贴最右；点击后文字从「打开通道」变「收起通道」且通道条展开。39 项单元测试通过。
++
+![底部最右端 Toggle 显示打开通道](preview-channel-toggle.png)
++
+![点击后显示收起通道并展开](preview-channel-toggle-on.png)
++
+### 2027-01-02：通道 Toggle 文字前增加滑块图标
+
+- 在底部最右端 `channels-toggle` 的 `Toggle` 中，于 `.label(...)` 之前加入 `.icon(gpui_kit::assets::IconName::SlidersHorizontal)`。现在按钮从左到右为：滑块图标 → 状态文字（未展开「打开通道」/ 展开「收起通道」）→ `ChevronDown/ChevronUp` 箭头。
+- 图标与文字之间在标签字符串前保留一个空格以留出间距；Toggle 的浅灰圆角按钮态、`checked(self.channels_expanded)`、`on_click` 状态切换与 `div().flex_1()` 最右对齐均保持不变。
+- 调试版真实窗口验证：1000×740 下按钮仍完整位于底栏最右端；点击后文字从「打开通道」切换到「收起通道」且通道条展开。39 项单元测试通过。
+
+![通道 Toggle 文字前的滑块图标](preview-channel-toggle.png)
+
+![展开后显示收起通道](preview-channel-toggle-on.png)
+
+### 2027-01-02：新增 WebAssembly（Web）界面预览
+
+- 抽出库入口 [`src/lib.rs`](../src/lib.rs)，新增 [`src/web.rs`](../src/web.rs)：使用 GPUI Kit `WebPlatform` 的单线程 WASM 路径，以 `wasm-bindgen` 的 `run()` 启动共享 `AppView`；加载内嵌的 Inter、JetBrains Mono、Noto Sans SC 与 IBM Plex Sans 字体，并应用与桌面版相同的主题。`Cargo.toml` 增加 `cdylib`/`rlib` 库目标和 `wasm32` 依赖，桌面专属依赖与 `windows_subsystem` 按目标平台门控；`build.rs` 只在 Windows 目标写入图标资源。
+- 为不可用能力增加 `*_web.rs` 安全占位与 `#[cfg(target_family = "wasm")]` 分支：Windows 窗口枚举 / 按键注入、全局 F12、MIDI 合成器试听、NTP 与在线搜索 / 下载不执行；本地 MIDI / 键位文件对话框和导入、导出给出明确的「Web 版暂不支持…」提示。Web 端状态显示「F12 不可用」，不伪报占用。后台播放线程未启动，界面暂时只做预览。
+- 新增 `scripts/build-web.ps1`：以 `wasm32-unknown-unknown`（8 MB 栈）构建、调用 `wasm-bindgen 0.2.132` 生成 ES 模块，并组装 `dist/web/`；应用使用的 SVG 图标通过 `gpui_kit_assets::icon_assets!` 编译期内嵌，不依赖运行时图标请求或 CDN。新增 `web/index.html`、`web/main.js`、OFL 字体与 `web/README.md` 说明。
+- 验证：Edge 159（headless、SwiftShader WebGL2）在 1622×1036 视口下加载成功，无 WASM panic；点击底部 Toggle 后按钮变为「收起通道」并显示「通道1」，点击「导入文件」后底部提示「Web 版暂不支持导入本地 MIDI 文件」。Windows `cargo test` 仍为 39 项通过。注意 Python 3.12 自带 `http.server` 需加 `--protocol HTTP/1.1`，推荐命令见上文「Web 版」。
+
+![WebAssembly 版初始界面](preview-web.png)
+
+![WebAssembly 版通道展开](preview-web-channels.png)
+
+![WebAssembly 版不支持本地导入提示](preview-web-unsupported.png)
+
+### 2027-01-02：Web 版正文字重调粗
+
+- 把 Web 版原来只有 100 字重的 `Noto Sans SC Thin` 换成 Noto Sans SC 的 Regular / Medium / SemiBold / Bold 四个静态字重（400 / 500 / 600 / 700），并由 `src/web.rs` 随 WASM 内嵌。`src/theme.rs` 的 Web 字体族改为 `Noto Sans SC`，GPUI 的字体权重匹配现在会为普通正文、控件标签和弹层标题分别选择真实字面，而不是让所有文字都回退到 Thin。字形覆盖界面文本与常用简体字集；最终 WASM 为 22.07 MB。
+- 重新在 Edge 159 headless WebGL2 下验证 1622×1036 与 1000×740 两个视口：布局完整、无 Noto 字体加载/匹配警告，通道展开与「暂不支持导入本地 MIDI 文件」提示正常。相同分辨率下 1622×1036 截图的深色像素由 9266 增至 13610（约 +47%），正文明显更清晰。`docs/preview-web*.png` 与 `web/README.md` 已同步更新；Windows `cargo test` 仍为 39 项通过。
+
+### 2027-01-02：Web 版支持本地 MIDI 导入与真实播放进度
+
+- **导入**：`src/web.rs` 增加 `enqueueMidiImport(name, bytes)`，`web/main.js` 新增 `__goMidiChooseMidiFiles()` 和一个 `multiple` 的浏览器文件输入框（接受 `.mid` / `.midi`）。`AppView::import_midi_files` 点击后打开系统文件选择器，JS 读取 `File.arrayBuffer()` 并放入 WASM 队列；33 ms 的 UI 轮询用 `MidiFile::from_bytes` 解析到 `midi_cache`，再以虚拟路径 `Web MIDI/<文件名>` 加入播放列表。非 MIDI 文件、超限/失败解析会 toast 提示，不再显示「暂不支持导入本地 MIDI 文件」。
+- **播放**：新增 `Engine::web_tick`，由 `poll_runtime` 每 33 ms 驱动单线程 WASM 状态机，真实推进 `current_time`、进度条、倍速、AB 循环、点击跳转和自然结束（会触发原 `completion_seq` 的播放完成 / 单曲循环 / 列表续播逻辑）。`AppView::track_available` 让 Web 上缓存中的曲目可被上一曲 / 下一曲 / 初始播放识别；`ConfigStore::save` 在 wasm 上 no-op，导入后不再出现「保存配置失败」toast。普通模式仍不会向任何游戏窗口发送按键。
+- **试听**：Web 版「试听模式」改为浏览器 WebAudio 振荡器合成（note on/off、力度包络、音频上下文只允许在用户手势后解锁）；音频上下文在 `main.js` 的页面 pointerdown / keydown 时恢复，断点 seek 与停止会静音所有声部。Windows 版仍使用原来的 Windows MIDI 合成器。
+- **验证**（Edge 159 headless SwiftShader WebGL2，1622×1036 与 1000×740）：通过真实浏览器文件选择器载入 `dist/samples/星河练习曲.mid`，曲目行显示 `00:19 · 184 音符 · 5 音轨`；点击播放约 2.6 秒后时间到 `00:03`，暂停后 1.2 秒截图完全一致；点击进度条约 50% 处跳到 `00:10`，点击尾端后到 `00:19` 并 toast「播放完成」。开启试听后 1.8 秒内统计到 53 次 WebAudio note on/off 事件，控制台无 JS/WASM 错误。WASM 为 22.37 MB，Windows `cargo test` 仍为 39 passed。
+
+![Web 版导入本地 MIDI 曲目](preview-web-import.png)
+
+![Web 版播放中：进度推进](preview-web-playing.png)
+
+![Web 版 WebAudio 试听模式](preview-web-audition.png)
+
+### 2027-01-02：Web 版实现 MidiShow 在线搜索与下载
+
+- 去掉 `online::search` / `online::download` 的 wasm 占位：`src/app/online.rs` 新增异步 `web_search` / `web_download`，使用浏览器 `fetch` 访问同一个社区中转 API（`/api/search`、`/api/fetch` 与返回的 MIDI 文件 URL；该服务的 CORS 允许当前页面来源）。搜索仍由原 `online_request_seq` 防止旧请求覆盖新结果。
+- 下载路径由 `cx.spawn` 异步等待：校验 `MThd` 头、用 `MidiFile::from_bytes` 解析后写入页面内存 `midi_cache`，虚拟路径为 `Web MIDI/<清洗后的曲名> [<id>].mid`，加入所选播放列表；当前列表会立即载入，其它列表只加入并向 toast 确认。原「已下载」匹配、跳转当前内容载入、Tag 编号与播放逻辑继续复用。`Cargo.toml` 为 wasm 目标增加 `wasm-bindgen-futures`、`js-sys` 与 `web-sys` 的 Request/Response/RequestInit 等特性。
+- **验证**（Edge 159 headless，1622×1036）：点击「联网内容」输入 `星` 并回车，显示 20 条结果（首条 `星之所在`）；点击首行「下载」→「默认列表」，约 3 秒后该行变为绿色「✓ 已下载」，底栏显示 `星之所在 [15301] BPM:80 | 4/4`；点击「已下载」跳回当前内容，显示 `星之所在 15301 · 02:59 · 888 音符 · 3 音轨`，点击播放 1.8 秒后进度到 `00:02`。控制台无 JS/WASM 错误。WASM 22.43 MB，Windows `cargo test` 39 passed。
+
+![Web 版 MidiShow 搜索结果](preview-web-online-search.png)
+
+![Web 版在线下载后显示已下载与当前曲目信息](preview-web-online-download.png)
+
+![Web 版下载到当前播放列表并开始播放](preview-web-online-loaded.png)
+
+### 2027-01-02：顶部新增「AI相关内容」Tab
+
+- 在共享 `AppTab` / `TabBar` 中新增第三个标签「AI相关内容」，位于「联网内容」右侧；选中索引、点击分发、顶部右侧说明与状态栏都补齐第三个分支。桌面版与 Web 版共用同一渲染代码，因此两边同时生效。
+- 新增 AI 内容占位页：顶部为「AI相关内容」标题与「敬请期待」标记，主体为带 `Bot` 图标的留白卡片和「这里将展示与 AI 相关的功能与内容。」说明，便于后续接入具体 AI 功能。
+- 验证：Web 版在 Edge 159 headless WebGL2、1622×1036 与 1000×740 视口下确认 Tab 位置在「联网内容」之后，点击可切换到占位页并正常切回「当前内容」「联网内容」；桌面 Release 已重建为 20,583,936 字节并完成启动/关闭冒烟验证，Windows `cargo test` 仍为 39 passed。
+
+![顶部新增「AI相关内容」Tab](preview-web-ai-tab.png)

@@ -397,6 +397,7 @@ pub struct AppView {
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
     pub(crate) ai_transcription: AiTranscriptionState,
     pub(crate) ai_edit: Option<ai_editor::AiEditorState>,
+    pub(crate) ai_preview_engine: Option<Arc<Engine>>,
     pub(crate) ai_native_rx: Option<Receiver<NativeAiEvent>>,
     pub(crate) ai_native_source_path: Option<PathBuf>,
     pub(crate) speed_input: Entity<InputState>,
@@ -932,6 +933,7 @@ impl AppView {
             online_download_rx: None,
             ai_transcription: AiTranscriptionState::Idle,
             ai_edit: None,
+            ai_preview_engine: None,
             ai_native_rx: None,
             ai_native_source_path: None,
             speed_input,
@@ -1831,11 +1833,13 @@ impl AppView {
                 let duration = midi.length;
                 let bpm = midi.bpm;
                 let time_signature = midi.time_signature;
+                let track_count = midi.tracks.len();
                 self.midi_cache.insert(midi_path.clone(), midi);
                 self.ai_edit = Some(ai_editor::AiEditorState::new(
                     midi_path.clone(),
                     bpm,
                     time_signature,
+                    track_count,
                 ));
                 self.ai_transcription = AiTranscriptionState::Adjusting {
                     source_name,

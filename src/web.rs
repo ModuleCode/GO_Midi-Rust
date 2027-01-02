@@ -157,7 +157,7 @@ gpui_kit::assets::icon_assets!(
         PanelRight, PanelRightClose, PanelRightOpen, Pause, Play, Plus, Redo, Redo2, RefreshCw,
         Regex, Replace, ResizeCorner, RotateCw, Search, Settings, Settings2, SlidersHorizontal,
         SortAscending, SortDescending, Square, SquareTerminal, Star, StarFill, StarOff, Sun,
-        ThumbsDown, ThumbsUp, Trash, TriangleAlert, Undo, Undo2, User, WholeWord, WindowClose,
+        ThumbsDown, ThumbsUp, Trash, TriangleAlert, Undo, Undo2, User, Volume2, VolumeX, WholeWord, WindowClose,
         WindowMaximize, WindowMinimize, WindowRestore,
     ]
 );

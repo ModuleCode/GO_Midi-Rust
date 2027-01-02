@@ -367,17 +367,24 @@
 ### 2027-01-02：AI 转 MIDI 新增「修改与调整」步骤
 
 - Stepper 改为四步：`上传文件 → 开始转换 → 修改与调整 → 选择保存到的列表`。新增 `AiTranscriptionState::Adjusting`，转换完成后先进入可调整草稿；点击「下一步：选择保存到的列表」后才进入原来的保存列表步骤。
-- 新 `src/app/ai_editor.rs` 实现参考图布局的编辑器：左侧是深色钢琴卷帘（动态音高范围、黑白键行、按小节线划分的时间网格、主旋律红 / 伴奏绿音符，播放头为青色竖线），顶部是「播放 / 暂停」「跟随播放头」与当前秒数，底部是草稿名、音符数、音轨数和「下一步」按钮；右侧是「乐器」与「速度与小节」卡片。播放用于推进播放头的静音预览，不发声。
+- 新 `src/app/ai_editor.rs` 实现参考图布局的编辑器：左侧是深色钢琴卷帘（动态音高范围、黑白键行、按小节线划分的时间网格、主旋律红 / 伴奏绿音符，播放头为青色竖线），顶部是「播放 / 暂停」「跟随播放头」与当前秒数，底部是草稿名、音符数、音轨数和「下一步」按钮；右侧是「乐器」与「速度与小节」卡片。该版最初的播放仅推进播放头（静音），随后在下一条更新中改为真正播放声音。
 - 右侧「乐器」显示 `Melody`、`Accompaniment` 与各自音符数；「速度与小节」显示检测 BPM/拍号，提供跟随演奏 / 固定速度切换、−2 / +2 / ×2 BPM、4/4 / 3/4 / 2/4 / 6/8 拍号下拉、回到开头、恢复默认速度与拍号。`AiEditorState` 在 `poll_ai_editor` 中（33 ms 轮询）推进播放头；点击「下一步」时 `encode_adjusted_midi` 根据选定 BPM 与拍号重写两音轨草稿（更新 tempo、time signature 元事件并保持两个音轨的音符），Windows 写回原 `midishow` 文件，Web 更新内存草稿。
 - **Windows 验证**（隔离运行目录的真实调试窗口，1622×1036 同一量级窗口）：上传多声部测试音频并转换后进入第三步；卷帘显示红色 Melody 8 音符、绿色 Accompaniment 12 音符，右侧两轨计数正确；点击「播放」后播放头由 0 推进到 0.87 s，按钮文字变为「暂停」；点击 +2 与拍号菜单选择 3/4 后显示 122 BPM / 3/4，点击「下一步」进入第四步。此时 `midishow/ai-test-polyphonic (AI).mid` 由 253 字节变为 261 字节，解析得 Format 1 / 2 tracks，tempo 元事件为 122 BPM，拍号为 3/4，音轨仍为 Melody 8 note-on 与 Accompaniment 12 note-on。选择默认列表后，曲目信息栏显示 `BPM: 122 | 3/4`。
 - **Web 验证**（Edge 159 headless WebGL2，1622×1036）：实际上传并转换多声部测试音频后出现第三步钢琴卷帘、右侧乐器计数与速度/拍号面板；点击底部「下一步：选择保存到的列表」后进入第四步，显示 20 音符、2 音轨并可继续选择播放列表。无 JS/WASM 控制台错误。新增 `ai_editor::tests::adjustment_rewrites_tempo_signature_and_note_duration` 验证重编码的 BPM、拍号、时值缩放和两个音轨；全量 `cargo test` **42 passed; 0 failed**。
 
 ![Windows 修改与调整步骤：钢琴卷帘、音轨与速度面板](preview-desktop-ai-adjust.png)
 
-![Windows 播放头静音预览推进到 0.87 秒](preview-desktop-ai-adjust-play.png)
+![Windows 播放头推进到 0.87 秒（旧版静音预览截图）](preview-desktop-ai-adjust-play.png)
 
 ![Windows 调整为 122 BPM、3/4 拍](preview-desktop-ai-adjust-tempo.png)
 
 ![Web 修改与调整步骤](preview-web-ai-adjust.png)
 
 ![Web 点击下一步后进入选择保存到的列表](preview-web-ai-adjust-next.png)
+
+### 2027-01-02：AI 调整页播放可听、音轨 S / 静音与悬停淡化
+
+- **真正播放 MIDI**：`AppView` 新增 `ai_preview_engine: Option<Arc<Engine>>` 与懒创建 `ensure_ai_preview_engine`，独立试听引擎开启 `set_audition_mode(true)` 并使用 1.0× 速度。点击「播放」会加载当前草稿（按当前 S / 静音过滤后的 `MidiFile` 克隆）、从播放头 `seek` 并 `play`；Windows 的试听走内置 GS Wavetable Synth，Web 在 `poll_ai_editor` 中额外调用预览引擎的 `web_tick()` 经 WebAudio 发声。开始试听前会停止主播放引擎的当前播放，避免两路声音重叠；暂停、换页、修改速度/拍号、确认导出时都调用 `stop_ai_preview_playback` / `engine.pause` 停止试听。
+- **S（独奏）与静音**：`AiEditorState` 新增 `solo_track: Option<usize>`、`muted_tracks: Vec<bool>` 与 `hovered_track: Option<usize>`。每个乐器行尾部新增 `S` 按钮和扬声器按钮（`gpui-kit-assets` 的 `Volume2` / `VolumeX`，WebAssets 同步加入两个图标）：S 切换为只播放该音轨，静音按钮切换当前音轨；改变时保留当前播放头并重新加载过滤后的试听 MIDI，使声音即时变化。被静音或被 S 排除的音轨在卷帘中也会变淡。
+- **悬停淡化与等宽切换**：乐器行使用 stateful `.id(...).on_hover(...)` 更新 `hovered_track`；卷帘给其它音轨音符设置低 opacity（目标音轨保持高亮，静音音轨额外变淡）。「速度与小节」的「跟随演奏 / 固定速度」按钮放入两个 `flex_1` 容器且按钮 `w_full()`，两按钮平均铺满整行。
+- 编译检查：Windows `cargo check`、wasm `cargo check` 通过；全量 `cargo test` 为 **42 passed; 0 failed**。按用户要求，此轮未再执行 Windows / Web 四步界面流程实测。

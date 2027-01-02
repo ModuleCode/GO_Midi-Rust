@@ -100,6 +100,9 @@ impl AppView {
                         };
                         view.update(cx, |this, cx| {
                             if this.active_tab != active {
+                                if this.active_tab == AppTab::Ai && active != AppTab::Ai {
+                                    this.stop_ai_preview_playback();
+                                }
                                 this.active_tab = active;
                                 cx.notify();
                             }

@@ -36,7 +36,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 | 播放控制 | 播放 / 暂停 / 停止 / 进度跳转、4 档倍速、5 种播放模式、AB 循环、自然结束与列表续播。 |
 | 联网内容 | 搜索并下载 MidiShow 曲库，可指定目标播放列表；已下载曲目带独立标记并可跳转载入。 |
 | 试听与定时 | Windows 内置 MIDI 合成器试听；NTP 校时、定时播放与延迟补偿；Web 版试听改用 WebAudio。 |
-| AI 音乐转 MIDI | Windows 与 Web 版均可使用：在「AI相关内容」页通过 GPUI Kit Stepper 分四步完成「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」。Spotify Basic Pitch 识别后按最高声部启发式拆成 **Melody（主旋律）** 与 **Accompaniment（伴奏）** 两个音轨；第三步提供钢琴卷帘与速度、拍号调整，确认后 Windows 版保存到运行目录下的 `midishow` 文件夹。 |
+| AI 音乐转 MIDI | Windows 与 Web 版均可使用：在「AI相关内容」页通过 GPUI Kit Stepper 分四步完成「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」。Spotify Basic Pitch 识别后按最高声部启发式拆成 **Melody（主旋律）** 与 **Accompaniment（伴奏）** 两个音轨；第三步提供钢琴卷帘、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整，确认后 Windows 版保存到运行目录下的 `midishow` 文件夹。 |
 | 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「当前内容」「联网内容」「AI相关内容」三个 Tab。 |
 | Web 版 | 同一套界面编译为 WebAssembly，支持本地 MIDI 导入、真实播放进度、WebAudio 试听、在线搜索与下载、AI 音乐转 MIDI。 |
 

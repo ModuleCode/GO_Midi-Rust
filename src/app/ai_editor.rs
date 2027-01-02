@@ -10,6 +10,7 @@ use gpui_kit::*;
 use web_time::Instant;
 
 use super::{AiTranscriptionState, AppView, ToastKind};
+use crate::core::engine::{Engine, EngineStatus};
 use crate::core::midi::{MidiFile, RawNote};
 use crate::theme::*;
 
@@ -35,10 +36,18 @@ pub(crate) struct AiEditorState {
     pub(crate) playing: bool,
     pub(crate) play_started_at: Option<Instant>,
     pub(crate) play_started_position: f64,
+    pub(crate) solo_track: Option<usize>,
+    pub(crate) muted_tracks: Vec<bool>,
+    pub(crate) hovered_track: Option<usize>,
 }
 
 impl AiEditorState {
-    pub(crate) fn new(midi_path: String, bpm: f64, time_signature: (u8, u32)) -> Self {
+    pub(crate) fn new(
+        midi_path: String,
+        bpm: f64,
+        time_signature: (u8, u32),
+        track_count: usize,
+    ) -> Self {
         Self {
             midi_path,
             bpm: bpm.clamp(40.0, 240.0),
@@ -51,6 +60,17 @@ impl AiEditorState {
             playing: false,
             play_started_at: None,
             play_started_position: 0.0,
+            solo_track: None,
+            muted_tracks: vec![false; track_count],
+            hovered_track: None,
+        }
+    }
+
+    fn track_is_audible(&self, index: usize) -> bool {
+        let muted = self.muted_tracks.get(index).copied().unwrap_or(false);
+        match self.solo_track {
+            Some(solo) => solo == index && !muted,
+            None => !muted,
         }
     }
 }
@@ -187,6 +207,10 @@ fn encode_adjusted_midi(midi: &MidiFile, bpm: f64, time_signature: (u8, u32)) ->
 
 impl AppView {
     pub(crate) fn poll_ai_editor(&mut self) -> bool {
+        #[cfg(target_family = "wasm")]
+        if let Some(engine) = self.ai_preview_engine.as_ref() {
+            engine.web_tick();
+        }
         let Some(editor) = self.ai_edit.as_ref() else {
             return false;
         };
@@ -203,35 +227,111 @@ impl AppView {
         };
         let started_at = editor.play_started_at.unwrap_or_else(Instant::now);
         let position = editor.play_started_position + started_at.elapsed().as_secs_f64();
-        if position >= duration {
+        let finished = position >= duration;
+        if finished {
             editor.playhead = duration.max(0.0);
             editor.playing = false;
             editor.play_started_at = None;
         } else {
             editor.playhead = position.max(0.0);
         }
+        if finished {
+            if let Some(engine) = self.ai_preview_engine.as_ref() {
+                engine.pause();
+            }
+        }
         true
     }
 
-    fn toggle_ai_adjustment_play(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.ai_edit.as_mut() else {
+    fn ensure_ai_preview_engine(&mut self) -> Arc<Engine> {
+        if let Some(engine) = self.ai_preview_engine.as_ref() {
+            return engine.clone();
+        }
+        let engine = Engine::new(
+            self.keymap.clone(),
+            self.config.channels.clone(),
+            self.config.options(),
+            1.0,
+        );
+        engine.set_audition_mode(true);
+        self.ai_preview_engine = Some(engine.clone());
+        engine
+    }
+
+    fn ai_preview_midi(&self) -> Option<Arc<MidiFile>> {
+        let editor = self.ai_edit.as_ref()?;
+        let midi = self.midi_cache.get(&editor.midi_path)?.clone();
+        let mut preview = (*midi).clone();
+        for (index, notes) in preview.notes_by_track.iter_mut().enumerate() {
+            if !editor.track_is_audible(index) {
+                notes.clear();
+            }
+        }
+        preview.total_notes = preview.notes_by_track.iter().map(Vec::len).sum();
+        Some(Arc::new(preview))
+    }
+
+    fn refresh_ai_preview_audio(&mut self) {
+        if !self.ai_edit.as_ref().is_some_and(|editor| editor.playing) {
+            return;
+        }
+        let Some(preview) = self.ai_preview_midi() else {
             return;
         };
-        if editor.playing {
+        let position = self.ai_edit.as_ref().map(|editor| editor.playhead).unwrap_or(0.0);
+        if self.engine.snapshot().status != EngineStatus::Idle {
+            self.engine.stop();
+            self.snapshot = self.engine.snapshot();
+        }
+        let engine = self.ensure_ai_preview_engine();
+        engine.load_midi(preview);
+        if position > 0.0 {
+            engine.seek(position);
+        }
+        engine.play();
+    }
+
+    pub(crate) fn stop_ai_preview_playback(&mut self) {
+        let _ = self.poll_ai_editor();
+        if let Some(editor) = self.ai_edit.as_mut() {
             editor.playing = false;
             editor.play_started_at = None;
+        }
+        if let Some(engine) = self.ai_preview_engine.as_ref() {
+            engine.pause();
+        }
+    }
+
+    fn toggle_ai_adjustment_play(&mut self, cx: &mut Context<Self>) {
+        let _ = self.poll_ai_editor();
+        let Some(playing) = self.ai_edit.as_ref().map(|editor| editor.playing) else {
+            return;
+        };
+        if playing {
+            if let Some(engine) = self.ai_preview_engine.as_ref() {
+                engine.pause();
+            }
+            if let Some(editor) = self.ai_edit.as_mut() {
+                editor.playing = false;
+                editor.play_started_at = None;
+            }
         } else {
             let duration = self
-                .midi_cache
-                .get(&editor.midi_path)
+                .ai_edit
+                .as_ref()
+                .and_then(|editor| self.midi_cache.get(&editor.midi_path))
                 .map(|midi| midi.length)
                 .unwrap_or(0.0);
+            let Some(editor) = self.ai_edit.as_mut() else {
+                return;
+            };
             if editor.playhead >= duration {
                 editor.playhead = 0.0;
             }
             editor.play_started_at = Some(Instant::now());
             editor.play_started_position = editor.playhead;
             editor.playing = true;
+            self.refresh_ai_preview_audio();
         }
         cx.notify();
     }
@@ -244,6 +344,9 @@ impl AppView {
                 editor.play_started_at = Some(Instant::now());
             }
         }
+        if self.ai_edit.as_ref().is_some_and(|editor| editor.playing) {
+            self.refresh_ai_preview_audio();
+        }
         cx.notify();
     }
 
@@ -254,7 +357,58 @@ impl AppView {
         cx.notify();
     }
 
+    fn toggle_ai_track_solo(&mut self, index: usize, cx: &mut Context<Self>) {
+        let _ = self.poll_ai_editor();
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        if editor.solo_track == Some(index) {
+            editor.solo_track = None;
+        } else {
+            editor.solo_track = Some(index);
+            if let Some(muted) = editor.muted_tracks.get_mut(index) {
+                *muted = false;
+            }
+        }
+        self.refresh_ai_preview_audio();
+        cx.notify();
+    }
+
+    fn toggle_ai_track_mute(&mut self, index: usize, cx: &mut Context<Self>) {
+        let _ = self.poll_ai_editor();
+        if let Some(editor) = self.ai_edit.as_mut() {
+            if let Some(muted) = editor.muted_tracks.get_mut(index) {
+                *muted = !*muted;
+            }
+        }
+        self.refresh_ai_preview_audio();
+        cx.notify();
+    }
+
+    fn set_ai_hovered_track(
+        &mut self,
+        index: usize,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        let next = if hovered {
+            Some(index)
+        } else if editor.hovered_track == Some(index) {
+            None
+        } else {
+            editor.hovered_track
+        };
+        if editor.hovered_track != next {
+            editor.hovered_track = next;
+            cx.notify();
+        }
+    }
+
     fn set_ai_follow_performance(&mut self, follow: bool, cx: &mut Context<Self>) {
+        self.stop_ai_preview_playback();
         let Some(editor) = self.ai_edit.as_mut() else {
             return;
         };
@@ -269,6 +423,7 @@ impl AppView {
     }
 
     fn set_ai_adjustment_bpm(&mut self, next_bpm: f64, cx: &mut Context<Self>) {
+        self.stop_ai_preview_playback();
         let Some(editor) = self.ai_edit.as_mut() else {
             return;
         };
@@ -294,6 +449,7 @@ impl AppView {
         time_signature: (u8, u32),
         cx: &mut Context<Self>,
     ) {
+        self.stop_ai_preview_playback();
         if let Some(editor) = self.ai_edit.as_mut() {
             editor.time_signature = time_signature;
             editor.playing = false;
@@ -304,6 +460,7 @@ impl AppView {
     }
 
     fn reset_ai_adjustments(&mut self, cx: &mut Context<Self>) {
+        self.stop_ai_preview_playback();
         if let Some(editor) = self.ai_edit.as_mut() {
             editor.bpm = editor.original_bpm;
             editor.time_signature = editor.original_time_signature;
@@ -316,6 +473,10 @@ impl AppView {
     }
 
     fn confirm_ai_adjustments(&mut self, cx: &mut Context<Self>) {
+        self.stop_ai_preview_playback();
+        if let Some(engine) = self.ai_preview_engine.as_ref() {
+            engine.stop();
+        }
         let Some(editor) = self.ai_edit.clone() else {
             return;
         };
@@ -499,6 +660,16 @@ impl AppView {
         }
         for (track_index, notes) in midi.notes_by_track.iter().enumerate() {
             let color = track_color(track_index);
+            let note_opacity = if editor
+                .hovered_track
+                .is_some_and(|hovered| hovered != track_index)
+            {
+                0.14
+            } else if editor.track_is_audible(track_index) {
+                1.0
+            } else {
+                0.28
+            };
             for note in notes {
                 let start = note.start_s * scale;
                 let end = (note.start_s + note.duration) * scale;
@@ -520,7 +691,8 @@ impl AppView {
                         .w(relative((end_fraction - start_fraction).max(0.004)))
                         .h(relative((1.0 / row_count) * 0.82))
                         .rounded(px(2.))
-                        .bg(col(color)),
+                        .bg(col(color))
+                        .opacity(note_opacity),
                 );
             }
         }
@@ -580,15 +752,42 @@ impl AppView {
                     .child("修改速度或拍号后，点击下一步保存调整"),
             );
 
-        let track_rows: Vec<Div> = midi
+        let track_rows: Vec<_> = midi
             .tracks
             .iter()
             .enumerate()
             .map(|(index, track)| {
+                let muted = editor.muted_tracks.get(index).copied().unwrap_or(false);
+                let soloed = editor.solo_track == Some(index);
+                let row_dimmed = editor
+                    .hovered_track
+                    .is_some_and(|hovered| hovered != index)
+                    || !editor.track_is_audible(index);
+                let hover_view = view.clone();
+                let mut solo_button = Button::new(("ai-track-solo", index))
+                    .with_size(Size::Small)
+                    .label("S")
+                    .tooltip("S：独奏，只播放这个乐器");
+                if soloed {
+                    solo_button = solo_button.primary();
+                }
+                let mut mute_button = Button::new(("ai-track-mute", index))
+                    .with_size(Size::Small)
+                    .icon(if muted {
+                        gpui_kit::assets::IconName::VolumeX
+                    } else {
+                        gpui_kit::assets::IconName::Volume2
+                    })
+                    .tooltip(if muted { "取消静音" } else { "静音此乐器" });
+                if muted {
+                    mute_button = mute_button.primary();
+                }
                 div()
+                    .id(("ai-track-row", index))
                     .h_flex()
                     .items_center()
                     .gap_2()
+                    .opacity(if row_dimmed { 0.5 } else { 1.0 })
                     .child(
                         div()
                             .size(px(12.))
@@ -600,14 +799,31 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(12.))
+                            .font_weight(if soloed {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .text_color(col(TEXT_SOFT))
                             .child(track.display_name(index)),
                     )
-                    .child(pill(
-                        format!("{} 音符", track.note_count),
-                        col(BLUE_DARK),
-                        col(BLUE),
-                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(col(MUTED))
+                            .child(format!("{} 音符", track.note_count)),
+                    )
+                    .child(solo_button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_ai_track_solo(index, cx)
+                    })))
+                    .child(mute_button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_ai_track_mute(index, cx)
+                    })))
+                    .on_hover(move |hovered, _window, cx| {
+                        hover_view.update(cx, |this, cx| {
+                            this.set_ai_hovered_track(index, *hovered, cx)
+                        });
+                    })
             })
             .collect();
         let instrument_card = div()
@@ -754,12 +970,21 @@ impl AppView {
             .child(
                 div()
                     .h_flex()
+                    .w_full()
                     .gap_1()
                     .rounded(px(CONTROL_RADIUS))
                     .bg(col(SURFACE_2))
                     .p(px(3.))
-                    .child(follow_performance_button)
-                    .child(fixed_performance_button),
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(follow_performance_button.w_full()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(fixed_performance_button.w_full()),
+                    ),
             )
             .child(
                 div()

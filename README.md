@@ -36,7 +36,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 | 播放控制 | 播放 / 暂停 / 停止 / 进度跳转、4 档倍速、5 种播放模式、AB 循环、自然结束与列表续播。 |
 | 联网内容 | 搜索并下载 MidiShow 曲库，可指定目标播放列表；已下载曲目带独立标记并可跳转载入。 |
 | 试听与定时 | Windows 内置 MIDI 合成器试听；NTP 校时、定时播放与延迟补偿；Web 版试听改用 WebAudio。 |
-| AI 音乐转 MIDI | Windows 与 Web 版均可使用：在「AI相关内容」页上传歌曲，由 Spotify Basic Pitch 模型在本机识别音符并生成 MIDI，完成后弹出播放列表菜单选择要加入的列表。 |
+| AI 音乐转 MIDI | Windows 与 Web 版均可使用：在「AI相关内容」页通过 GPUI Kit Stepper 分三步完成「上传文件」→「开始转换」→「选择保存到的列表」，由 Spotify Basic Pitch 模型在本机识别音符并生成 MIDI。 |
 | 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「当前内容」「联网内容」「AI相关内容」三个 Tab。 |
 | Web 版 | 同一套界面编译为 WebAssembly，支持本地 MIDI 导入、真实播放进度、WebAudio 试听、在线搜索与下载、AI 音乐转 MIDI。 |
 
@@ -57,7 +57,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 
 Web 版与桌面版共用 GPUI Kit 界面、主题和大部分状态逻辑，在浏览器中通过 `<canvas>` 渲染。当前支持本地 MIDI 导入与真实播放进度、WebAudio 试听、MidiShow 在线搜索 / 下载，以及「AI相关内容」页的音频转 MIDI。
 
-AI 转 MIDI 使用 Spotify Basic Pitch 识别音符：上传 MP3 / WAV / OGG / FLAC / M4A 等音频后显示识别进度，完成后从播放列表菜单选择目标列表。Windows 版内置纯 Rust 模型与解码器，离线运行、无需 Python；Web 版在浏览器 Worker 中运行模型，首次分析需联网加载。两种平台都不会将音频上传到服务器；生成结果为实验性转录，可能包含识别误差。浏览器无法枚举 Windows 窗口、注入游戏按键、注册全局 F12 或进行 NTP 校时；键位文件导入导出仍不可用。导入、下载和 AI 生成的曲目及设置仅保存在页面内存中，刷新后清空。
+AI 转 MIDI 使用 Spotify Basic Pitch 识别音符：选择音频后点击「开始转换」显示识别进度，完成后在第三步从播放列表菜单选择目标列表。Windows 版内置纯 Rust 模型与解码器，离线运行、无需 Python；Web 版在浏览器 Worker 中运行模型，首次分析需联网加载。两种平台都不会将音频上传到服务器；生成结果为实验性转录，可能包含识别误差。浏览器无法枚举 Windows 窗口、注入游戏按键、注册全局 F12 或进行 NTP 校时；键位文件导入导出仍不可用。导入、下载和 AI 生成的曲目及设置仅保存在页面内存中，刷新后清空。
 
 ```powershell
 rustup target add wasm32-unknown-unknown

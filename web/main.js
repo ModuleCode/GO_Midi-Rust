@@ -182,6 +182,7 @@ function aiMidiNameFromFile(name) {
 function installAiBridge(wasm) {
   let aiBusy = false;
   let aiWorker = null;
+  let aiSelectedFile = null;
   const fail = (message) => {
     aiBusy = false;
     wasm.aiTranscriptionFailed(String(message ?? "AI 识别失败"));
@@ -242,6 +243,7 @@ function installAiBridge(wasm) {
           aiBusy = false;
           aiWorker?.terminate();
           aiWorker = null;
+          aiSelectedFile = null;
           wasm.aiTranscriptionFinished(message.midiName, message.midiBytes);
         } else if (message.type === "error") {
           aiWorker?.terminate();
@@ -279,10 +281,18 @@ function installAiBridge(wasm) {
     input.addEventListener("change", () => {
       const file = input.files?.[0];
       cleanup();
-      if (file) void transcribe(file);
+      if (file) {
+        aiSelectedFile = file;
+        wasm.aiTranscriptionSelected(file.name);
+      }
     });
     document.body.appendChild(input);
     input.click();
+  };
+
+  globalThis.__goMidiStartAiTranscription = () => {
+    if (aiBusy || !aiSelectedFile) return;
+    void transcribe(aiSelectedFile);
   };
 }
 

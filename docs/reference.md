@@ -42,10 +42,16 @@
 
 ## AI 音乐转 MIDI（Windows / Web）
 
-顶部「AI相关内容」在上传、进度、生成结果和选择播放列表的交互上，Windows 版与 Web 版保持一致。上传音频后模型识别音符并生成 MIDI，随后点击「选择播放列表」弹出与下载相同的列表菜单：当前列表会立即载入，其它列表只加入；生成曲目存为内存虚拟路径 `AI MIDI/<源文件名> (AI).mid`，不写入磁盘。音频不会上传到服务器，识别结果为实验性转录，可能包含误差；音频最长 10 分钟。
+顶部「AI相关内容」使用 GPUI Kit **Stepper** 展示三步，Windows 版与 Web 版共用同一套流程与界面：
+
+1. **上传文件**：点击「上传文件」选择音频。上传完成后只记录所选文件，不自动开始转换。
+2. **开始转换**：选中文件后进入第二步，显示文件名以及「开始转换」「重新上传」按钮；点击「开始转换」后模型识别音符并实时显示进度。失败时保留文件，可「重新开始转换」或「重新选择文件」。
+3. **选择保存到的列表**：生成 MIDI 后进入第三步，点击「选择播放列表」弹出与下载相同的列表菜单：当前列表会立即载入，其它列表只加入。生成曲目存为内存虚拟路径 `AI MIDI/<源文件名> (AI).mid`，不写入磁盘。
+
+音频不会上传到服务器，识别结果为实验性转录，可能包含误差；音频最长 10 分钟。
 
 - **Windows 桌面版**：使用 `basic-pitch-rs 0.2.1`（Apache-2.0，非官方移植）的纯 Rust tract 后端，内置 Spotify Basic Pitch 的 ONNX 模型以离线运行，不需要 Python 或联网；`basic-pitch-cli` 的 symphonia / rubato 解码并重采样到 22.05 kHz 单声道。支持 WAV、AIFF、CAF、FLAC、MP3、Ogg Vorbis、MP4/M4A/MOV（AAC/ALAC）与 Matroska/WebM。解码和逐窗口推理在 `go-midi-ai` 后台线程运行，界面按真实窗口进度更新，结束后展示音符数与时长并等待用户选择播放列表。相关代码在 [`src/app/ai_native.rs`](../src/app/ai_native.rs)。
-- **Web 版**：上传后主线程解码，浏览器模块 Worker 运行 Spotify Basic Pitch 并逐帧回报进度，首次分析需联网从 jsDelivr 加载模型；详见 [`web/README.md`](../web/README.md)。
+- **Web 版**：上传时只调用 `aiTranscriptionSelected` 进入第二步，「开始转换」按钮调用 `__goMidiStartAiTranscription` 后才开始在主线程解码，浏览器模块 Worker 运行 Spotify Basic Pitch 并逐帧回报进度，首次分析需联网从 jsDelivr 加载模型；详见 [`web/README.md`](../web/README.md)。
 
 ## 试听模式（内置 MIDI 播放器）
 

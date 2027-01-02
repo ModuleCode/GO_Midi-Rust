@@ -26,10 +26,14 @@ extern "C" {
 
     #[wasm_bindgen(js_name = __goMidiChooseAiSong)]
     fn js_choose_ai_song();
+
+    #[wasm_bindgen(js_name = __goMidiStartAiTranscription)]
+    fn js_start_ai_transcription();
 }
 
 #[derive(Debug)]
 pub(crate) enum WebAiEvent {
+    Selected { name: String },
     Started { name: String },
     Progress { value: f32, stage: String },
     Done { midi_name: String, bytes: Vec<u8> },
@@ -66,8 +70,21 @@ pub(crate) fn choose_ai_song() {
     js_choose_ai_song();
 }
 
+pub(crate) fn start_ai_transcription() {
+    js_start_ai_transcription();
+}
+
 pub(crate) fn take_web_ai_events() -> Vec<WebAiEvent> {
     PENDING_AI_EVENTS.with(|events| events.borrow_mut().split_off(0))
+}
+
+#[wasm_bindgen(js_name = aiTranscriptionSelected)]
+pub fn ai_transcription_selected(name: &str) {
+    PENDING_AI_EVENTS.with(|events| {
+        events.borrow_mut().push(WebAiEvent::Selected {
+            name: name.to_owned(),
+        });
+    });
 }
 
 #[wasm_bindgen(js_name = aiTranscriptionStarted)]

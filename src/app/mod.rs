@@ -58,6 +58,9 @@ pub(crate) enum AppTab {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AiTranscriptionState {
     Idle,
+    Selected {
+        source_name: String,
+    },
     Working {
         source_name: String,
         stage: String,
@@ -386,6 +389,7 @@ pub struct AppView {
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
     pub(crate) ai_transcription: AiTranscriptionState,
     pub(crate) ai_native_rx: Option<Receiver<NativeAiEvent>>,
+    pub(crate) ai_native_source_path: Option<PathBuf>,
     pub(crate) speed_input: Entity<InputState>,
     pub(crate) speed_slider: Entity<SliderState>,
     pub(crate) progress_slider: Entity<SliderState>,
@@ -919,6 +923,7 @@ impl AppView {
             online_download_rx: None,
             ai_transcription: AiTranscriptionState::Idle,
             ai_native_rx: None,
+            ai_native_source_path: None,
             speed_input,
             speed_slider,
             progress_slider,
@@ -1660,14 +1665,14 @@ impl AppView {
             let Some(file) = picked else { return };
             let path = file.path().to_path_buf();
             let _ = this.update(cx, |this, cx| {
-                this.begin_native_ai_transcription(path, cx)
+                this.select_native_ai_audio(path, cx)
             });
         })
         .detach();
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn begin_native_ai_transcription(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn select_native_ai_audio(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if matches!(self.ai_transcription, AiTranscriptionState::Working { .. }) {
             return;
         }
@@ -1679,6 +1684,57 @@ impl AppView {
             self.toast(ToastKind::Error, "无法读取所选音频的文件名", cx);
             return;
         };
+        self.ai_native_source_path = Some(path);
+        self.ai_native_rx = None;
+        self.ai_transcription = AiTranscriptionState::Selected { source_name };
+        cx.notify();
+    }
+
+    fn start_ai_conversion(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.ai_transcription, AiTranscriptionState::Working { .. })
+            || !matches!(
+                self.ai_transcription,
+                AiTranscriptionState::Selected { .. } | AiTranscriptionState::Failed { .. }
+            )
+        {
+            return;
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            crate::web::start_ai_transcription();
+            cx.notify();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(path) = self.ai_native_source_path.clone() else {
+                self.toast(ToastKind::Warning, "请先上传音频文件", cx);
+                self.ai_transcription = AiTranscriptionState::Idle;
+                cx.notify();
+                return;
+            };
+            let source_name = match &self.ai_transcription {
+                AiTranscriptionState::Selected { source_name }
+                | AiTranscriptionState::Failed {
+                    source_name: Some(source_name),
+                    ..
+                } => source_name.clone(),
+                _ => path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "歌曲".to_string()),
+            };
+            self.spawn_native_ai_transcription(path, source_name, cx);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_native_ai_transcription(
+        &mut self,
+        path: PathBuf,
+        source_name: String,
+        cx: &mut Context<Self>,
+    ) {
         let stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -1790,6 +1846,10 @@ impl AppView {
         }
         for event in events {
             match event {
+                WebAiEvent::Selected { name } => {
+                    self.ai_transcription =
+                        AiTranscriptionState::Selected { source_name: name };
+                }
                 WebAiEvent::Started { name } => {
                     self.ai_transcription = AiTranscriptionState::Working {
                         source_name: name,

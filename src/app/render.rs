@@ -13,6 +13,7 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
+use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
@@ -119,9 +120,34 @@ impl AppView {
 
     fn render_ai_tab(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
+        let active_step = match &self.ai_transcription {
+            AiTranscriptionState::Idle => 0,
+            AiTranscriptionState::Selected { .. }
+            | AiTranscriptionState::Working { .. }
+            | AiTranscriptionState::Failed { .. } => 1,
+            AiTranscriptionState::Ready { .. } => 2,
+        };
+        let step_label = move |index: usize, label: &'static str| {
+            div()
+                .text_size(px(12.))
+                .font_weight(if index == active_step {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(col(if index <= active_step {
+                    TEXT_SOFT
+                } else {
+                    MUTED
+                }))
+                .child(label)
+        };
         let status_pill = match &self.ai_transcription {
             AiTranscriptionState::Idle => {
                 pill("本地 AI 识别", col(BLUE_DARK), col(BLUE))
+            }
+            AiTranscriptionState::Selected { .. } => {
+                pill("文件已就绪", col(BLUE_DARK), col(BLUE))
             }
             AiTranscriptionState::Working { progress, .. } => pill(
                 format!("分析中 {:.0}%", progress.clamp(0.0, 1.0) * 100.0),
@@ -172,7 +198,7 @@ impl AppView {
                         .shadow_xs()
                         .primary()
                         .icon(IconName::Plus)
-                        .label("上传歌曲")
+                        .label("上传文件")
                         .on_click(
                             cx.listener(|this, _, _, cx| this.start_ai_song_upload(cx)),
                         ),
@@ -189,6 +215,68 @@ impl AppView {
                             } else {
                                 "音频只在本机解码与识别，不会上传到服务器。Windows 版内置 Spotify Basic Pitch 模型，可离线分析。"
                             },
+                        ),
+                ),
+            AiTranscriptionState::Selected { source_name } => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .rounded(px(CARD_RADIUS))
+                .bg(col(SURFACE))
+                .border_1()
+                .border_color(col(BORDER_SOFT))
+                .child(icon(IconName::FileText, 46., col(BLUE)))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(col(TEXT_SOFT))
+                        .child("文件已上传，准备开始转换"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(col(TEXT_SOFT))
+                        .child(truncate(source_name, 64)),
+                )
+                .child(
+                    div()
+                        .max_w(px(540.))
+                        .text_size(px(11.))
+                        .text_color(col(MUTED))
+                        .text_align(TextAlign::Center)
+                        .child("确认后点击「开始转换」，AI 会在本机识别音符并生成 MIDI。"),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-start-conversion")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .primary()
+                                .icon(IconName::Play)
+                                .label("开始转换")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.start_ai_conversion(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("ai-reselect-song")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .icon(IconName::Plus)
+                                .label("重新上传")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_ai_song_upload(cx)
+                                })),
                         ),
                 ),
             AiTranscriptionState::Working {
@@ -215,7 +303,7 @@ impl AppView {
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(col(TEXT_SOFT))
-                            .child("AI 正在分析歌曲…"),
+                            .child("正在转换 MIDI…"),
                     )
                     .child(
                         div()
@@ -338,7 +426,7 @@ impl AppView {
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(col(TEXT_SOFT))
-                            .child("MIDI 已生成，要放到哪个列表？"),
+                            .child("MIDI 已生成，选择保存到的列表"),
                     )
                     .child(
                         div()
@@ -428,14 +516,30 @@ impl AppView {
                         .child(message.clone()),
                 )
                 .child(
-                    Button::new("ai-upload-retry")
-                        .with_size(Size::Medium)
-                        .shadow_xs()
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label("重新上传")
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.start_ai_song_upload(cx)),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-conversion-retry")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .primary()
+                                .icon(IconName::Play)
+                                .label("重新开始转换")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.start_ai_conversion(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("ai-upload-retry")
+                                .with_size(Size::Medium)
+                                .shadow_xs()
+                                .icon(IconName::Plus)
+                                .label("重新选择文件")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_ai_song_upload(cx)
+                                })),
                         ),
                 ),
         };
@@ -471,10 +575,30 @@ impl AppView {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(col(MUTED))
-                                    .child("上传一首歌，自动识别音符并生成 MIDI"),
+                                    .child("把歌曲转换成 MIDI 并保存到播放列表"),
                             ),
                     )
                     .child(status_pill),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(
+                        Stepper::new("ai-transcription-stepper")
+                            .selected_index(active_step)
+                            .text_center(true)
+                            .w_full()
+                            .max_w(px(760.))
+                            .items([
+                                StepperItem::new().child(step_label(0, "上传文件")),
+                                StepperItem::new().child(step_label(1, "开始转换")),
+                                StepperItem::new()
+                                    .child(step_label(2, "选择保存到的列表")),
+                            ]),
+                    ),
             )
             .child(body)
     }
@@ -1810,21 +1934,20 @@ impl AppView {
             (
                 match &self.ai_transcription {
                     AiTranscriptionState::Idle => {
-                        if cfg!(target_family = "wasm") {
-                            "AI 音乐转 MIDI · 上传歌曲即可在浏览器内识别并生成 MIDI".to_string()
-                        } else {
-                            "AI 音乐转 MIDI · 上传歌曲即可在本机识别并生成 MIDI".to_string()
-                        }
+                        "AI 音乐转 MIDI · 上传文件 → 开始转换 → 选择保存到的列表".to_string()
+                    }
+                    AiTranscriptionState::Selected { .. } => {
+                        "AI 音乐转 MIDI · 文件已上传，点击「开始转换」".to_string()
                     }
                     AiTranscriptionState::Working { stage, progress, .. } => format!(
                         "AI 音乐转 MIDI · {stage} · {:.0}%",
                         progress.clamp(0.0, 1.0) * 100.0
                     ),
                     AiTranscriptionState::Ready { .. } => {
-                        "AI 音乐转 MIDI · MIDI 已生成，请选择要放入的播放列表".to_string()
+                        "AI 音乐转 MIDI · MIDI 已生成，请选择要保存到的列表".to_string()
                     }
                     AiTranscriptionState::Failed { .. } => {
-                        "AI 音乐转 MIDI · 生成失败".to_string()
+                        "AI 音乐转 MIDI · 转换失败，可重新开始转换".to_string()
                     }
                 },
                 col(MUTED),

@@ -327,3 +327,20 @@
 ![Windows 桌面版生成 MIDI 后选择播放列表](preview-desktop-ai-menu.png)
 
 ![Windows 桌面版中已载入 AI 生成的 MIDI](preview-desktop-ai-loaded.png)
+
+### 2027-01-02：AI 转 MIDI 改为三步 Stepper 流程
+
+- 沿用 GPUI Kit `Stepper` 重做「AI相关内容」页：顶部固定显示「① 上传文件 → ② 开始转换 → ③ 选择保存到的列表」，`selected_index` 随状态切换（Idle 为 0；已选/转换中/失败为 1；已生成 MIDI 为 2），当前步骤标签加粗；Windows 与 Web 共用同一份渲染与状态机。
+- 新增 `AiTranscriptionState::Selected { source_name }`。选中文件后不再自动开始转换，而是停在第二步显示文件名、「开始转换」与「重新上传」。`start_ai_conversion` 才启动任务；失败状态保留已选来源，提供「重新开始转换」「重新选择文件」。转换中仍如实显示进度条、阶段文字与百分比，完成后进入「MIDI 已生成，选择保存到的列表」。
+- Windows：选择器改为 `select_native_ai_audio` 只记录路径到 `ai_native_source_path` 并进入 Selected，点击「开始转换」后才通过 `spawn_native_ai_transcription` 启动 `go-midi-ai` 后台线程；失败后用同一路径重试。Web：新增 `aiTranscriptionSelected` wasm 导出与 `__goMidiStartAiTranscription` JS 入口，`main.js` 在文件选择后仅保存 `aiSelectedFile` 并上报文件名，开始按钮才调用 `transcribe`；成功后清空待选文件，失败时保留以便重试。
+- **验证**（Windows 调试构建真实窗口 / Edge 159 headless WebGL2，1622×1036）：Windows 点击「上传文件」选择 `ai-test-melody.wav` 后停在 Step 2（高亮 2、状态「文件已就绪」，未开始推理）；点击「开始转换」捕获到「正在识别音符… 10%」；完成后 Step 3 三项连线并高亮，显示 `ai-test-melody (AI).mid · 8 个音符 · 时长 00:04`，选择「默认列表 · 0 首」后显示「已加入『默认列表』」并载入当前列表。Web 同样确认上传后停在 Step 2，点击「开始转换」后先到 8% 进度再完成，Step 3 显示 15 个音符并可通过「选择播放列表」→「默认列表」保存。全量 `cargo test` **40 passed**；Web 构建 22.55 MB。
+
+![Windows Stepper 第一步：上传文件](preview-desktop-ai-upload.png)
+
+![Windows Stepper 第二步：已上传等待开始转换](preview-desktop-ai-selected.png)
+
+![Windows Stepper 第三步：选择保存到的列表](preview-desktop-ai-menu.png)
+
+![Web Stepper 第二步：点击开始转换](preview-web-ai-selected.png)
+
+![Web Stepper 第三步：选择保存到的列表](preview-web-ai-menu.png)

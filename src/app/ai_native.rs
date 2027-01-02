@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,7 +49,8 @@ struct ManagedBackend {
 }
 
 /// An acquired request against the managed backend. Dropping the lease releases
-/// the MuScriptor process tree as soon as the last active request has ended.
+/// the MuScriptor process tree after the last active request ends, unless the
+/// keep-resident setting is enabled.
 struct BackendLease {
     base: String,
     generation: Option<u64>,
@@ -73,6 +74,10 @@ fn managed_backend() -> &'static Mutex<Option<ManagedBackend>> {
     BACKEND.get_or_init(|| Mutex::new(None))
 }
 
+/// When enabled, releasing the last request leaves the loaded model resident
+/// so the next conversion can reuse the same Python process.
+static KEEP_BACKEND_RESIDENT: AtomicBool = AtomicBool::new(false);
+
 /// Stop the interpreter and its launcher. The venv `Scripts/python.exe` is a
 /// redirector: `Child::kill` only kills that small launcher and leaves the real
 /// Python process (holding the model in memory) alive. `taskkill /T` terminates
@@ -94,19 +99,48 @@ fn terminate_backend_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+pub(crate) fn set_keep_backend_resident(enabled: bool) {
+    KEEP_BACKEND_RESIDENT.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        release_idle_backend();
+    }
+}
+
+/// Release a resident backend that has no active requests (for example after
+/// unchecking the "keep backend in memory" setting).
+pub(crate) fn release_idle_backend() {
+    let to_stop = {
+        let mut slot = managed_backend()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let should_take = slot
+            .as_ref()
+            .is_some_and(|active| active.active_requests == 0);
+        if should_take {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some(mut backend) = to_stop {
+        terminate_backend_child(&mut backend.child);
+    }
+}
+
 fn release_backend_generation(generation: u64) {
     let to_stop = {
         let mut slot = managed_backend()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let should_take = match slot.as_mut() {
+        let should_release = match slot.as_mut() {
             Some(active) if active.generation == generation => {
                 active.active_requests = active.active_requests.saturating_sub(1);
                 active.active_requests == 0
+                    && !KEEP_BACKEND_RESIDENT.load(Ordering::Relaxed)
             }
             _ => false,
         };
-        if should_take {
+        if should_release {
             slot.take()
         } else {
             None

@@ -9,6 +9,7 @@ use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{
     Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
 };
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::group_box::GroupBox;
@@ -467,9 +468,29 @@ impl AppView {
         )
         .child(
             div()
+                .h_flex()
+                .items_center()
+                .gap_4()
+                .child(settings_label("后台内存"))
+                .child(
+                    Checkbox::new("settings-ai-keep-backend")
+                        .with_size(Size::Medium)
+                        .checked(self.config.ai_keep_backend_in_memory)
+                        .label("转换完成后保留 MuScriptor 后台内存")
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_ai_keep_backend_in_memory(*checked, cx)
+                        })),
+                ),
+        )
+        .child(
+            div()
                 .text_size(px(10.5))
                 .text_color(col(MUTED))
-                .child("修改会在下一次「开始转换」时自动生效；MuScriptor 后台在每次转录完成后自动释放，不会常驻占用内存。"),
+                .child(if self.config.ai_keep_backend_in_memory {
+                    "修改会在下一次「开始转换」时自动生效；当前已开启：下次转换会复用同一 Python 后台，转换完成后模型继续驻留；取消勾选会立即释放空闲后台，关闭软件后也会释放。"
+                } else {
+                    "修改会在下一次「开始转换」时自动生效；当前已关闭：MuScriptor 后台在每次转录完成后自动释放，不会常驻占用内存。"
+                }),
         );
 
         let config_path = self.config_store.path.display().to_string();
@@ -2623,7 +2644,7 @@ impl AppView {
             )
         } else if self.active_tab == AppTab::Settings {
             (
-                "设置 · 修改会立即保存到 config.ini；播放列表、键位映射与 MIDI 文件不受影响"
+                "全局设置 · 修改会立即保存到 config.ini；播放列表、键位映射与 MIDI 文件不受影响"
                     .to_string(),
                 col(MUTED),
             )

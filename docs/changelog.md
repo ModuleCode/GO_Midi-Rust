@@ -506,3 +506,9 @@
 
 - `render_tab_bar` 的第 3 个 Tab 文案由「AI音乐转MIDI」改为「音频转MIDI」，第 4 个 Tab 与 `render_settings_tab` 页面标题由「设置」改为「全局设置」；AppTab 枚举与索引行为不变，README / reference 当前可见标签同步。
 - `cargo test --release --lib` **45 passed; 0 failed**；未做界面截图实测，未构建 Web 端。
+
+### 2027-01-03：全局设置新增「转换完成后保留 MuScriptor 后台内存」Checkbox
+
+- **配置**：`AppConfig` 新增 `ai_keep_backend_in_memory: bool`（默认 `false`），`[General] AIKeepBackend=0|1` 解析/序列化并纳入配置往返测试；旧配置缺省为关闭。`AppView::new` 据此调用 `ai_native::set_keep_backend_resident(...)` 初始化运行时开关。设置页「AI 音乐转 MIDI 默认值」新增 GPUI Kit `Checkbox::new("settings-ai-keep-backend").with_size(Size::Medium).checked(...).label("转换完成后保留 MuScriptor 后台内存")`，受控 `on_click(&bool)` 调用新 `set_ai_keep_backend_in_memory` 即时保存并 Toast；说明文字随状态显示开启/关闭及下次转换复用/自动释放的差异。
+- **后台行为**：`ai_native` 新增全局 `KEEP_BACKEND_RESIDENT: AtomicBool`、`set_keep_backend_resident`、`release_idle_backend`。`release_backend_generation` 在最后一个活动请求归零时检查开关：关闭则原逻辑 `slot.take()` 并杀整棵进程树；开启则只把 `active_requests` 减到 0，保留 slot、generation 与已加载模型的 Python 进程，下次同模型/设备且 `/health` 正常的转换直接复用、不再重新加载。取消勾选立即调用 `set_keep_backend_resident(false)` → `release_idle_backend()` 清理空闲后台；若转换仍在进行，仅当最后一个请求结束且开关为关闭时释放。切换模型/设备仍会终止旧后台；重置默认设置也会关闭开关并释放空闲后台；退出 app 仍有 Python parent-pid watchdog。
+- **检查**：`cargo test --release --lib` **45 passed; 0 failed**；未做界面截图实测，未构建 Web 端。

@@ -509,6 +509,8 @@ impl AppView {
         if backfill_ai_generated_files(&mut config) {
             let _ = config_store.save(&config);
         }
+        #[cfg(not(target_family = "wasm"))]
+        ai_native::set_keep_backend_resident(config.ai_keep_backend_in_memory);
         let (keymap, effective_source, effective_name, keymap_notice) =
             load_configured_keymap(&config_store, &config);
         if effective_source != config.keymap_source || effective_name != config.keymap_name {
@@ -1748,6 +1750,25 @@ impl AppView {
         if self.config.ai_model != model {
             self.config.ai_model = model;
             self.save_config_quiet(cx);
+            cx.notify();
+        }
+    }
+
+    fn set_ai_keep_backend_in_memory(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.config.ai_keep_backend_in_memory != enabled {
+            self.config.ai_keep_backend_in_memory = enabled;
+            #[cfg(not(target_family = "wasm"))]
+            ai_native::set_keep_backend_resident(enabled);
+            self.save_config_quiet(cx);
+            self.toast(
+                ToastKind::Info,
+                if enabled {
+                    "已开启：转换完成后保留 MuScriptor 后台内存"
+                } else {
+                    "已关闭：空闲的 MuScriptor 后台已释放"
+                },
+                cx,
+            );
             cx.notify();
         }
     }
@@ -4108,6 +4129,9 @@ impl AppView {
         self.config.pitch_max = defaults.pitch_max;
         self.config.ai_device = defaults.ai_device;
         self.config.ai_model = defaults.ai_model;
+        self.config.ai_keep_backend_in_memory = defaults.ai_keep_backend_in_memory;
+        #[cfg(not(target_family = "wasm"))]
+        ai_native::set_keep_backend_resident(self.config.ai_keep_backend_in_memory);
         self.engine.set_options(self.config.options());
         self.engine.set_speed(self.config.speed);
         let speed = self.config.speed;

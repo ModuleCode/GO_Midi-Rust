@@ -202,6 +202,8 @@ pub struct AppConfig {
     /// Absolute paths of files written by the AI transcription editor. Persisted
     /// separately from filenames so user renames keep the "AI转换" tag.
     pub ai_generated_files: Vec<String>,
+    /// Keep the MuScriptor Python process/model resident after a conversion.
+    pub ai_keep_backend_in_memory: bool,
 }
 
 impl Default for AppConfig {
@@ -225,6 +227,7 @@ impl Default for AppConfig {
             ai_device: AiDevice::Cpu,
             ai_model: AiModelSize::Large,
             ai_generated_files: Vec::new(),
+            ai_keep_backend_in_memory: false,
         }
     }
 }
@@ -457,6 +460,9 @@ fn parse_config(text: &str) -> Result<AppConfig> {
     if let Some(model) = doc.get(G, "AIModel").and_then(AiModelSize::parse) {
         config.ai_model = model;
     }
+    if let Some(value) = doc.get_bool(G, "AIKeepBackend") {
+        config.ai_keep_backend_in_memory = value;
+    }
     let ai_generated_count = doc
         .get_i64("AIGenerated", "Count")
         .unwrap_or(0)
@@ -584,6 +590,10 @@ pub fn serialize_config(config: &AppConfig) -> String {
     out.push_str(&format!("WindowHeight={}\n", config.window_height));
     out.push_str(&format!("AIDevice={}\n", config.ai_device.key()));
     out.push_str(&format!("AIModel={}\n", config.ai_model.key()));
+    out.push_str(&format!(
+        "AIKeepBackend={}\n",
+        bool_int(config.ai_keep_backend_in_memory)
+    ));
     if let Some(last_file) = &config.last_file {
         out.push_str(&format!("LastFile={last_file}\n"));
     }
@@ -655,6 +665,7 @@ mod tests {
         assert!(!config.decompose);
         assert_eq!(config.ai_device, AiDevice::Cpu);
         assert_eq!(config.ai_model, AiModelSize::Large);
+        assert!(!config.ai_keep_backend_in_memory);
     }
 
     #[test]
@@ -683,6 +694,7 @@ mod tests {
         config.keymap_name = "我的映射".into();
         config.ai_device = AiDevice::Gpu;
         config.ai_model = AiModelSize::Small;
+        config.ai_keep_backend_in_memory = true;
         config.ai_generated_files = vec![
             r"D:\音乐\AI 生成 曲目.mid".into(),
             r"D:\音乐\测试 曲目.mid".into(),

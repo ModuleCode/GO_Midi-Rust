@@ -1,17 +1,24 @@
 //! Native Windows audio-to-MIDI transcription through the local MuScriptor
 //! backend (https://github.com/muscriptor/muscriptor).
 //!
-//! MuScriptor is a Python/PyTorch model, so the desktop build talks to its
-//! localhost HTTP API instead of embedding the model. Audio is streamed to the
-//! local service only; the upstream `/transcribe` endpoint returns SSE events
+//! MuScriptor is Python/PyTorch, so it cannot be linked into Rust directly.
+//! GO_MIDI! vendors its source under `third_party/muscriptor` and automatically
+//! starts a private Python HTTP worker on the first click of「开始转换」. Audio
+//! is sent only to that localhost worker; `/transcribe` returns SSE progress
 //! and the finished Standard MIDI File as a base64 `transcription_complete`
 //! event.
 
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write as _};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as _;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
@@ -21,7 +28,8 @@ use serde_json::Value;
 
 use super::NativeAiEvent;
 
-const DEFAULT_BACKEND: &str = "http://127.0.0.1:8222";
+const DEFAULT_MODEL: &str = "large";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn report(sender: &Sender<NativeAiEvent>, stage: &str, progress: f32) {
     let _ = sender.send(NativeAiEvent::Progress {
@@ -30,11 +38,270 @@ fn report(sender: &Sender<NativeAiEvent>, stage: &str, progress: f32) {
     });
 }
 
-fn backend_url() -> String {
+struct ManagedBackend {
+    base: String,
+    child: Child,
+}
+
+fn managed_backend() -> &'static Mutex<Option<ManagedBackend>> {
+    static BACKEND: OnceLock<Mutex<Option<ManagedBackend>>> = OnceLock::new();
+    BACKEND.get_or_init(|| Mutex::new(None))
+}
+
+fn configured_backend_url() -> Option<String> {
     std::env::var("GO_MIDI_MUSCRIPTOR_URL")
-        .unwrap_or_else(|_| DEFAULT_BACKEND.to_string())
-        .trim_end_matches('/')
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn backend_log_path() -> PathBuf {
+    std::env::temp_dir().join("go-midi-muscriptor-backend.log")
+}
+
+fn push_unique_root(roots: &mut Vec<PathBuf>, path: PathBuf) {
+    if !path.as_os_str().is_empty() && !roots.contains(&path) {
+        roots.push(path);
+    }
+}
+
+fn candidate_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = std::env::var_os("GO_MIDI_MUSCRIPTOR_ROOT") {
+        push_unique_root(&mut roots, PathBuf::from(root));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            for ancestor in directory.ancestors().take(8) {
+                push_unique_root(&mut roots, ancestor.to_path_buf());
+                push_unique_root(&mut roots, ancestor.join("GO_Midi-Rust"));
+            }
+        }
+    }
+    push_unique_root(&mut roots, PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            // Development builds and packaging layouts may put the repo root
+            // next to the executable directory instead of above it.
+            push_unique_root(&mut roots, directory.join("GO_Midi-Rust"));
+        }
+    }
+    roots
+}
+
+fn find_muscriptor_script() -> Option<PathBuf> {
+    candidate_roots().into_iter().find_map(|root| {
+        let script = root.join("backend").join("muscriptor_server.py");
+        script.is_file().then_some(script)
+    })
+}
+
+fn find_muscriptor_python() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("GO_MIDI_MUSCRIPTOR_PYTHON") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    for root in candidate_roots() {
+        for relative in [
+            ".venv-muscriptor/Scripts/python.exe",
+            ".venv-muscriptor/bin/python",
+            ".venv/Scripts/python.exe",
+        ] {
+            let python = root.join(relative);
+            if python.is_file() {
+                return Some(python);
+            }
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        for name in ["python.exe", "python"] {
+            let python = directory.join(name);
+            if python.is_file() {
+                return Some(python);
+            }
+        }
+    }
+    None
+}
+
+fn desired_model() -> String {
+    std::env::var("GO_MIDI_MUSCRIPTOR_MODEL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+}
+
+fn choose_backend_port() -> Result<u16, String> {
+    if let Ok(value) = std::env::var("GO_MIDI_MUSCRIPTOR_PORT") {
+        if let Ok(port) = value.parse::<u16>() {
+            return Ok(port);
+        }
+    }
+    if TcpListener::bind(("127.0.0.1", 8222)).is_ok() {
+        return Ok(8222);
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("找不到可用的本机 MuScriptor 端口：{error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("无法读取本机 MuScriptor 端口：{error}"))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+fn backend_log_tail(path: &Path) -> String {
+    let log = fs::read_to_string(path).unwrap_or_default();
+    log.chars()
+        .rev()
+        .take(1600)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>()
+        .trim()
         .to_string()
+}
+
+fn backend_healthy(client: &Client, base: &str) -> bool {
+    client
+        .get(format!("{base}/health"))
+        .send()
+        .map(|response| response.status().is_success())
+        .unwrap_or(false)
+}
+
+/// Return the backend base URL, starting the vendored MuScriptor worker on
+/// demand. The worker stays alive for this app process and the Python side
+/// exits through its parent-pid watchdog when the desktop app closes.
+fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
+    if let Some(base) = configured_backend_url() {
+        return Ok(base);
+    }
+
+    let health = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|error| format!("无法初始化 MuScriptor 后台健康检查客户端：{error}"))?;
+    let mut slot = managed_backend()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(active) = slot.as_mut() {
+        let still_running = active.child.try_wait().ok().flatten().is_none();
+        if still_running && backend_healthy(&health, &active.base) {
+            return Ok(active.base.clone());
+        }
+        *slot = None;
+    }
+
+    let script = find_muscriptor_script().ok_or_else(|| {
+        "找不到 MuScriptor 后端源码（backend/muscriptor_server.py）。请在仓库根目录运行 scripts\\start-muscriptor.ps1 完成首次安装。".to_string()
+    })?;
+    let python = find_muscriptor_python().ok_or_else(|| {
+        "找不到 MuScriptor 的 Python 环境（.venv-muscriptor）。请在仓库根目录运行 scripts\\start-muscriptor.ps1 完成首次安装。".to_string()
+    })?;
+    let model = desired_model();
+    let port = choose_backend_port()?;
+    let base = format!("http://127.0.0.1:{port}");
+    let log_path = backend_log_path();
+    report(
+        sender,
+        &format!("正在启动 MuScriptor {model} 本机后台并加载模型…"),
+        0.01,
+    );
+
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|error| format!("无法创建 MuScriptor 后台日志（{}）：{error}", log_path.display()))?;
+    let _ = writeln!(
+        log,
+        "\n--- GO_MIDI! starts MuScriptor {model} backend on {base} at unix-ms {} ---",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|time| time.as_millis())
+            .unwrap_or(0)
+    );
+    let stderr = log
+        .try_clone()
+        .map_err(|error| format!("无法打开 MuScriptor 后台日志：{error}"))?;
+    let mut command = Command::new(&python);
+    command
+        .arg(&script)
+        .arg("--host")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--model")
+        .arg(&model)
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string())
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr));
+    if let Ok(device) = std::env::var("GO_MIDI_MUSCRIPTOR_DEVICE") {
+        if !device.trim().is_empty() {
+            command.arg("--device").arg(device.trim());
+        }
+    }
+    if let Ok(dtype) = std::env::var("GO_MIDI_MUSCRIPTOR_DTYPE") {
+        if !dtype.trim().is_empty() {
+            command.arg("--dtype").arg(dtype.trim());
+        }
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(|error| {
+        format!(
+            "无法启动 MuScriptor {model} 后台（{}）：{error}",
+            python.display()
+        )
+    })?;
+
+    let timeout = std::env::var("GO_MIDI_MUSCRIPTOR_START_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(900));
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("无法检查 MuScriptor 后台状态：{error}"))?
+        {
+            let tail = backend_log_tail(&log_path);
+            return Err(format!(
+                "MuScriptor {model} 后台启动失败（{status}）。后台日志（{}）：{tail}",
+                log_path.display()
+            ));
+        }
+        if backend_healthy(&health, &base) {
+            *slot = Some(ManagedBackend {
+                base: base.clone(),
+                child,
+            });
+            return Ok(base);
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let tail = backend_log_tail(&log_path);
+            return Err(format!(
+                "MuScriptor {model} 后台在 {} 秒内未就绪。后台日志（{}）：{tail}",
+                timeout.as_secs(),
+                log_path.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 fn client_id() -> &'static str {
@@ -139,7 +406,7 @@ fn run(
     midi_name: &str,
     sender: &Sender<NativeAiEvent>,
 ) -> Result<(), String> {
-    let base = backend_url();
+    let base = ensure_backend(sender)?;
     report(
         sender,
         "正在上传音频到本机 MuScriptor 后台…",
@@ -163,7 +430,8 @@ fn run(
         .map_err(|error| {
             if error.is_connect() {
                 format!(
-                    "无法连接本机 MuScriptor 后台（{base}）。请先运行 scripts\\start-muscriptor.ps1，并确认模型已加载。"
+                    "无法连接本机 MuScriptor 后台（{base}）。请查看后台日志 {}。也可运行 scripts\\start-muscriptor.ps1 手动排查模型加载。",
+                    backend_log_path().display()
                 )
             } else {
                 format!("向 MuScriptor 后台发送音频失败：{error}")

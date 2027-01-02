@@ -52,12 +52,14 @@
 
 第 2–4 步的标题右侧均有带左箭头的「上一步」按钮：第 2 步返回第 1 步（选择音频后则回到未选文件；转换中返回会中止当前 HTTP 请求并清空待处理事件，Web 还会 abort fetch；Windows 丢弃该任务结果）；第 3 步返回第 2 步并保留已选音频，可直接再次「开始转换」；第 4 步返回第 3 步，会恢复之前的卷帘、BPM、拍号、S / 静音与播放头状态。所有回退都会停止正在进行的试听。
 
-识别后端已从 Basic Pitch 切换为开源项目 [MuScriptor](https://github.com/muscriptor/muscriptor)（Kyutai × Mirelo）。MuScriptor 是 Python/PyTorch 多乐器模型，不能嵌入 Rust/WASM，因此桌面版与 Web 版现在共用本机 MuScriptor HTTP 后台：`POST /transcribe` 上传音频并接收 `data:` SSE 事件，`progress` 的 `completed/total` 驱动界面进度，`transcription_complete.data` 的 base64 内容就是上游生成的 MIDI；`detect_tempo` 使用 `best-effort`。MuScriptor 输出可能包含多个乐器音轨，音轨名、音符数、S / 静音与钢琴卷帘由原有通用音轨界面直接读取，不再强制拆成 Melody / Accompaniment 两轨。
+识别后端是开源 [MuScriptor](https://github.com/muscriptor/muscriptor)（Kyutai × Mirelo）。MuScriptor 是 Python/PyTorch 多乐器模型，不能链接进 Rust 二进制，所以其 MIT 许可的 Python 源码被 vendored 到 `third_party/muscriptor/`（commit `2d8f328`，PyPI 0.4.0），Rust 桌面版会在第一次点「开始转换」时自动启动它，不需要用户先手动运行后台。
 
-客户端默认访问 `http://127.0.0.1:8222`。桌面进程可用 `GO_MIDI_MUSCRIPTOR_URL` 覆盖；浏览器可在加载 `main.js` 前设置 `globalThis.__GO_MIDI_MUSCRIPTOR_URL`。MuScriptor 上游服务本身无 CORS，因此仓库的 [`backend/muscriptor_server.py`](../backend/muscriptor_server.py) 直接复用上游 `TranscriptionModel.load_model` 与 `create_app`，只在 FastAPI app 外加允许本地页面的 CORS 中间件。音频只会发送给本机后台，不会发送到外网；后台单次任务上限为 15 分钟。请先按 [backend/README.md](../backend/README.md) 完成依赖安装、Hugging Face 模型许可（**模型权重 CC BY-NC 4.0，仅限非商业用途**；代码 MIT）与认证，再运行 `scripts/start-muscriptor.ps1`；模型未启动时转换页会显示连接失败提示。
-
-- **Windows 桌面版**：`src/app/ai_native.rs` 在 `go-midi-ai` 后台线程中用阻塞 `reqwest` multipart 上传音频到 `/transcribe`，逐行解析 MuScriptor SSE 并转发进度，解码完成事件并返回 MIDI。Rust 不再包含 Basic Pitch / tract 推理依赖，不需要在客户端内置模型权重。完成后 MIDI 写入配置目录上一层 `midishow/<源文件名> (AI).mid`（默认运行目录，重名时追加 ` (2)` 等编号），等待用户选择播放列表；选中后该路径写入播放列表并可在重启后继续播放。
-- **Web 版**：上传仍只记录 `File` 对象；点击开始后 `main.js` 以 `FormData` POST 到 MuScriptor `/transcribe`，用 `fetch` 的 `ReadableStream` 逐帧解析 JSON SSE，`AbortController` 处理返回操作，完成时把 MIDI base64 转回字节并交由 WASM。页面不再加载模块 Worker、jsDelivr、TensorFlow.js 或 Basic Pitch 模型。生成的 MIDI 保存在页面内存的虚拟路径 `AI MIDI/<源文件名> (AI).mid`，刷新后清空。详见 [`web/README.md`](../web/README.md)。
+- **自动后台**：`src/app/ai_native.rs` 的 `ensure_backend` 在 `go-midi-ai` 工作线程内查找 `backend/muscriptor_server.py` 与 `.venv-muscriptor` 的 Python（环境变量或 exe 各级祖先目录），先尝试端口 8222，占用则选空闲端口，再用 `CREATE_NO_WINDOW` 启动 `backend/muscriptor_server.py --model large --parent-pid <桌面PID>`。工作线程轮询 `/health`（最长 900 秒），启动期间界面显示「正在启动 MuScriptor large 本机后台并加载模型…」；子进程将日志写到 `%TEMP%\go-midi-muscriptor-backend.log`。成功后 `ManagedBackend` 在当前进程内复用该后台；Python 的 parent-pid watchdog 在桌面进程退出时结束服务。`GO_MIDI_MUSCRIPTOR_URL` 若显式设置则绕过自动启动，仅用于调试。
+- **默认 large 模型**：`backend/muscriptor_server.py` 和 `scripts/start-muscriptor.ps1` 的默认 `--model` 均为 `large`。Rust 自动启动时也显式传 `--model large`；`GO_MIDI_MUSCRIPTOR_MODEL` 只作为调试覆盖。模型权重不随仓库分发，体积约 5.5 GB，首次推理下载到 Hugging Face 缓存。`GO_MIDI_MUSCRIPTOR_DEVICE`、`GO_MIDI_MUSCRIPTOR_DTYPE` 可调整设备/精度，重型 large 在显存不足的 GPU 上可改用 CPU 或较低精度。
+- **传输**：上游 `/transcribe` 使用 multipart `file` + `detect_tempo=best-effort`，客户端用稳定 `X-Client-Id`；`progress` SSE 的 `completed/total` 驱动进度条，`transcription_complete.data` 的 base64 直接是 MuScriptor 生成的 MIDI；`detect_tempo` 为 `best-effort`。`backend/muscriptor_server.py` 在导入上游前把 `third_party/muscriptor` 插入 `sys.path`，直接使用 vendored `TranscriptionModel.load_model` 与 `create_app`，另加 `/go-midi/info` 和 CORS。音频只发送到本机后台（localhost），不发送外网；上游单次任务上限 15 分钟。
+- **首次准备**：用户需在 <https://huggingface.co/MuScriptor/muscriptor-large> 接受 **CC BY-NC 4.0**（仅非商业用途）许可，创建 Hugging Face read token，设置 `HF_TOKEN` 或在仓库根/`dist` 的 `.env` 里写入；`.env` 已加入 `.gitignore`，后台启动时会自动读取。在新机器运行 `scripts/start-muscriptor.ps1 -SetupOnly` 创建 `.venv-muscriptor` 并安装 CPU PyTorch 与 vendored 源码；详见 [backend/README.md](../backend/README.md)。代码 MIT；模型权重不是 MIT，不在仓库内。
+- **输出**：MuScriptor 是多乐器模型，MIDI 可能包含多个乐器音轨；原通用钢琴卷帘直接按 `midi.tracks` 展示、着色、S 独奏 / 静音与试听，不再强制压成两轨。完成后 MIDI 写入配置目录上一层 `midishow/<源文件名> (AI).mid`（默认运行目录，重名会自动编号），保存列表后该路径写入播放列表并可在重启后继续播放。
+- **Web 状态**：Web 端已停止维护；本仓库当前只维护并交付 Windows 桌面版。
 
 ## 试听模式（内置 MIDI 播放器）
 

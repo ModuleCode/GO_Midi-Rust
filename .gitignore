@@ -4,5 +4,7 @@
 /*.log
 /.test-config*/
 /.venv-muscriptor/
+.env
+/.env
 __pycache__/
 *.pyc

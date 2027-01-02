@@ -36,7 +36,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 | 播放控制 | 播放 / 暂停 / 停止 / 进度跳转、4 档倍速、5 种播放模式、AB 循环、自然结束与列表续播。 |
 | 联网内容 | 搜索并下载 MidiShow 曲库，可指定目标播放列表；已下载曲目带独立标记并可跳转载入。 |
 | 试听与定时 | Windows 内置 MIDI 合成器试听；NTP 校时、定时播放与延迟补偿；Web 版试听改用 WebAudio。 |
-| AI 音乐转 MIDI | Windows 与 Web 版均可使用：在「AI相关内容」页通过 GPUI Kit Stepper 分四步完成「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」。识别后端为开源 [MuScriptor](https://github.com/muscriptor/muscriptor)，通过本机 Python/PyTorch 服务生成可能包含多个乐器音轨的 MIDI（需先启动后台并接受模型许可）；第三步提供钢琴卷帘、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整，确认后 Windows 版保存到运行目录下的 `midishow` 文件夹。 |
+| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「AI相关内容」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第三步提供钢琴卷帘、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整，确认后保存到运行目录下的 `midishow` 文件夹。首次需要接受模型许可并配置 `HF_TOKEN`。 |
 | 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「当前内容」「联网内容」「AI相关内容」三个 Tab。 |
 | Web 版 | 同一套界面编译为 WebAssembly，支持本地 MIDI 导入、真实播放进度、WebAudio 试听、在线搜索与下载、AI 音乐转 MIDI。 |
 
@@ -53,33 +53,27 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 > [!TIP]
 > 只想先试听效果时，不需要设置游戏窗口：选中曲目 → 点击「试听模式」→「播放」，即可通过内置 MIDI 合成器试听，不向任何游戏发送按键。想从曲库找歌，切换到「联网内容」搜索并下载。
 
-## Web 版
+## AI 转 MIDI：MuScriptor large 自动后台
 
-Web 版与桌面版共用 GPUI Kit 界面、主题和大部分状态逻辑，在浏览器中通过 `<canvas>` 渲染。当前支持本地 MIDI 导入与真实播放进度、WebAudio 试听、MidiShow 在线搜索 / 下载，以及「AI相关内容」页的音频转 MIDI。
+MuScriptor（Kyutai × Mirelo，[上游仓库](https://github.com/muscriptor/muscriptor)）的 Python 源码已经固定在
+`third_party/muscriptor/`（commit `2d8f328`，代码 MIT）。Rust 桌面版不再使用 Basic Pitch，也不要求你先手动运行 HTTP 服务：
 
-AI 转 MIDI 的识别后端是开源项目 [MuScriptor](https://github.com/muscriptor/muscriptor)（Kyutai × Mirelo）。桌面版与 Web 版都把音频发送到本机 `http://127.0.0.1:8222` 的 MuScriptor 服务，通过上游 `/transcribe` 的 SSE 事件流取得进度，并接收它生成的 MIDI。模型不在 Rust 或 WebAssembly 中运行，也不会把音频发送到外网。
+- 在「AI相关内容」选择音频并点击 **「开始转换」** 后，`go-midi-ai` 后台线程找到仓库内的 `backend/muscriptor_server.py` 和 `.venv-muscriptor` 的 Python，自动以隐藏进程启动 MuScriptor large（默认端口 8222，占用时选空闲端口）。
+- 后台加载模型完成后，Rust 通过 `/health` 检查，然后用 multipart 上传音频到 `/transcribe`；`progress` SSE 的 `completed/total` 更新进度条，`transcription_complete` 里的 MIDI 进入「修改与调整」。
+- 同一个后台在当前程序生命周期内复用；桌面程序退出时，Python 端的 parent-pid watchdog 自动结束后台。启动日志位于 `%TEMP%\go-midi-muscriptor-backend.log`。
 
-首次使用需安装 Python 依赖，确认并接受 Hugging Face 上的 MuScriptor 模型许可（模型权重为 **CC BY-NC 4.0，仅限非商业用途**；代码为 MIT），设置 `HF_TOKEN` 后启动后台：
+首次准备仅需完成下面的模型许可与 token：
 
-```powershell
-$env:HF_TOKEN = "hf_..."
-.\scripts\start-muscriptor.ps1 -Model small
-```
+1. 打开 <https://huggingface.co/MuScriptor/muscriptor-large> 登录并接受 **CC BY-NC 4.0**（仅非商业用途）模型许可。
+2. 在 <https://huggingface.co/settings/tokens> 创建 read token。
+3. 在仓库根目录（或 `dist`）创建 `.env` 文件：`HF_TOKEN=hf_...`，或给桌面进程设置同名环境变量；详细路径和可选参数见 [MuScriptor 后端说明](backend/README.md)。
+4. 若在新机器上：运行 `.\scripts\start-muscriptor.ps1 -SetupOnly` 创建 `.venv-muscriptor`、安装 CPU PyTorch 与 vendored MuScriptor 源码（本机已完成）。
 
-脚本会创建 `.venv-muscriptor` 并安装 CPU PyTorch 与 `muscriptor==0.4.0`；完整步骤与模型选项见 [MuScriptor 后端说明](backend/README.md)。
+模型权重不随仓库分发，约 5.5 GB；首次推理会自动下载到 Hugging Face 缓存。`large` 对显存要求较高，必要时设置 `GO_MIDI_MUSCRIPTOR_DEVICE=cpu` 或 `GO_MIDI_MUSCRIPTOR_DTYPE=float16`。
 
-选择音频后点击「开始转换」显示识别进度，完成后进入「修改与调整」钢琴卷帘界面（可按音轨查看音符，调节固定速度、拍号），确认后在第四步从播放列表菜单选择目标列表。MuScriptor 是多乐器模型，输出可能包含多个乐器音轨，不再强制拆成两轨。第 2–4 步右上角都有「上一步」按钮：可退回修改节奏、重新转换或重新上传；转换中返回会中止当前 HTTP 请求并忽略结果，Web 的下一次同客户端请求会让 MuScriptor 提前停止上一任务。生成结果为实验性转录，可能包含识别误差。浏览器无法枚举 Windows 窗口、注入游戏按键、注册全局 F12 或进行 NTP 校时；键位文件导入导出仍不可用。导入、下载和 AI 生成的曲目及设置仅保存在页面内存中，刷新后清空。
+识别完成后进入「修改与调整」：钢琴卷帘按 MuScriptor 返回的乐器音轨着色，支持试听、S 独奏、静音、悬停淡化、速度和拍号调整。第 2–4 步右上角有「上一步」可退回；回退时停止试听，转换中返回则中止当前请求并忽略结果。生成结果为实验性转录，可能包含识别误差。
 
-```powershell
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.132 --locked
-powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
-
-# 在仓库的上一级目录执行
-python -m http.server 4173 --bind 127.0.0.1 --protocol HTTP/1.1 --directory dist/web
-```
-
-更多说明见 [Web 版文档](web/README.md)。
+Web 端已停止维护；本仓库当前只以 Windows 桌面版为交付目标。
 
 ## 构建
 

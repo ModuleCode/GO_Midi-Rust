@@ -709,7 +709,7 @@ impl AppView {
         }
 
         let play_button = Button::new("ai-edit-play")
-            .with_size(Size::Small)
+            .with_size(Size::Medium)
             .shadow_xs()
             .primary()
             .icon(if editor.playing {
@@ -720,7 +720,7 @@ impl AppView {
             .label(if editor.playing { "暂停" } else { "播放" })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_ai_adjustment_play(cx)));
         let follow_toggle = Toggle::new("ai-edit-follow")
-            .with_size(Size::Small)
+            .with_size(Size::Medium)
             .checked(editor.follow_playhead)
             .label("跟随播放头")
             .on_click(cx.listener(|this, checked, _, cx| {
@@ -765,14 +765,14 @@ impl AppView {
                     || !editor.track_is_audible(index);
                 let hover_view = view.clone();
                 let mut solo_button = Button::new(("ai-track-solo", index))
-                    .with_size(Size::Small)
+                    .with_size(Size::Medium)
                     .label("S")
                     .tooltip("S：独奏，只播放这个乐器");
                 if soloed {
                     solo_button = solo_button.primary();
                 }
                 let mut mute_button = Button::new(("ai-track-mute", index))
-                    .with_size(Size::Small)
+                    .with_size(Size::Medium)
                     .icon(if muted {
                         gpui_kit::assets::IconName::VolumeX
                     } else {
@@ -846,22 +846,22 @@ impl AppView {
 
         let follow_performance_button = if editor.follow_performance {
             Button::new("ai-edit-follow-performance")
-                .with_size(Size::Small)
+                .with_size(Size::Medium)
                 .primary()
                 .label("跟随演奏")
         } else {
             Button::new("ai-edit-follow-performance")
-                .with_size(Size::Small)
+                .with_size(Size::Medium)
                 .label("跟随演奏")
         }
         .on_click(cx.listener(|this, _, _, cx| this.set_ai_follow_performance(true, cx)));
         let fixed_performance_button = if editor.follow_performance {
             Button::new("ai-edit-fixed-performance")
-                .with_size(Size::Small)
+                .with_size(Size::Medium)
                 .label("固定速度")
         } else {
             Button::new("ai-edit-fixed-performance")
-                .with_size(Size::Small)
+                .with_size(Size::Medium)
                 .primary()
                 .label("固定速度")
         }
@@ -891,7 +891,7 @@ impl AppView {
             .gap_1()
             .child(
                 Button::new("ai-edit-bpm-minus")
-                    .with_size(Size::Small)
+                    .with_size(Size::Medium)
                     .label("−2")
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -901,7 +901,7 @@ impl AppView {
             )
             .child(
                 Button::new("ai-edit-bpm-plus")
-                    .with_size(Size::Small)
+                    .with_size(Size::Medium)
                     .label("+2")
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -911,7 +911,7 @@ impl AppView {
             )
             .child(
                 Button::new("ai-edit-bpm-double")
-                    .with_size(Size::Small)
+                    .with_size(Size::Medium)
                     .label("×2")
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -922,7 +922,7 @@ impl AppView {
         let selected_signature = editor.time_signature;
         let signature_view = view.clone();
         let signature_button = Button::new("ai-edit-signature")
-            .with_size(Size::Small)
+            .with_size(Size::Medium)
             .label(signature_label(selected_signature))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
                 let mut menu = menu.min_w(px(140.));
@@ -1017,7 +1017,7 @@ impl AppView {
                             .child(format!("{:.2} s", editor.playhead))
                             .child(
                                 Button::new("ai-edit-rewind")
-                                    .with_size(Size::Small)
+                                    .with_size(Size::Medium)
                                     .label("回到开头")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.restart_ai_adjustment_preview(cx)
@@ -1027,7 +1027,7 @@ impl AppView {
             )
             .child(
                 Button::new("ai-edit-reset")
-                    .with_size(Size::Small)
+                    .with_size(Size::Medium)
                     .label("恢复默认速度与拍号")
                     .on_click(
                         cx.listener(|this, _, _, cx| this.reset_ai_adjustments(cx)),

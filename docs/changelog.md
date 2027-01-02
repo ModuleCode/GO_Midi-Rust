@@ -388,3 +388,4 @@
 - **S（独奏）与静音**：`AiEditorState` 新增 `solo_track: Option<usize>`、`muted_tracks: Vec<bool>` 与 `hovered_track: Option<usize>`。每个乐器行尾部新增 `S` 按钮和扬声器按钮（`gpui-kit-assets` 的 `Volume2` / `VolumeX`，WebAssets 同步加入两个图标）：S 切换为只播放该音轨，静音按钮切换当前音轨；改变时保留当前播放头并重新加载过滤后的试听 MIDI，使声音即时变化。被静音或被 S 排除的音轨在卷帘中也会变淡。
 - **悬停淡化与等宽切换**：乐器行使用 stateful `.id(...).on_hover(...)` 更新 `hovered_track`；卷帘给其它音轨音符设置低 opacity（目标音轨保持高亮，静音音轨额外变淡）。「速度与小节」的「跟随演奏 / 固定速度」按钮放入两个 `flex_1` 容器且按钮 `w_full()`，两按钮平均铺满整行。
 - 编译检查：Windows `cargo check`、wasm `cargo check` 通过；全量 `cargo test` 为 **42 passed; 0 failed**。按用户要求，此轮未再执行 Windows / Web 四步界面流程实测。
+- 调整页按钮统一使用更舒展的 Medium 高度：顶部「播放 / 暂停」「跟随播放头」、两个「速度与小节」切换、BPM 的 −2 / +2 / ×2、拍号、回到开头、恢复默认、工具行 S / 静音按钮均从 Small 提升为 Medium；「下一步」保持 Medium。

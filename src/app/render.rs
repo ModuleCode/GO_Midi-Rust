@@ -1332,7 +1332,7 @@ impl AppView {
                 div()
                     .h_flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .w_full()
                     .child(
                         Button::new("keymap-load")
@@ -1376,14 +1376,6 @@ impl AppView {
                     .child(Self::render_toolbar_separator())
                     .child(self.render_latency_control())
                     .child(Self::render_toolbar_separator())
-                    .child(
-                        Button::new("ntp-chip")
-                            .with_size(Size::Medium).shadow_xs()
-                            .ghost().shadow_xs()
-                            .icon(IconName::RefreshCw)
-                            .label(ntp_text)
-                            .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
-                    )
                     .child(small_caps("定时", col(MUTED)))
                     .child(
                         div().w(px(100.)).child(
@@ -1399,6 +1391,14 @@ impl AppView {
                             this.schedule_from_input(cx)
                         }
                     })))
+                    .child(
+                        Button::new("ntp-chip")
+                            .with_size(Size::Medium).shadow_xs()
+                            .ghost().shadow_xs()
+                            .icon(IconName::RefreshCw)
+                            .label(ntp_text)
+                            .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
+                    )
                     .child(div().flex_1())
                     .child(
                         Toggle::new("channels-toggle")
@@ -1406,15 +1406,11 @@ impl AppView {
                             .checked(self.channels_expanded)
                             .bg(col(SURFACE_2))
                             .rounded(px(CONTROL_RADIUS))
+                            .label(if self.channels_expanded { "收起通道" } else { "打开通道" })
                             .icon(if self.channels_expanded {
                                 IconName::ChevronUp
                             } else {
                                 IconName::ChevronDown
-                            })
-                            .tooltip(if self.channels_expanded {
-                                "收起通道"
-                            } else {
-                                "展开通道"
                             })
                             .on_click(cx.listener(|this, checked, _, cx| {
                                 this.channels_expanded = *checked;

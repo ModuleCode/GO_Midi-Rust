@@ -1604,16 +1604,6 @@ impl AppView {
     }
 
     fn begin_online_search(&mut self, query: String, page: usize, cx: &mut Context<Self>) {
-        #[cfg(target_family = "wasm")]
-        {
-            self.online_query = query;
-            self.online_page = page;
-            self.online_results.clear();
-            self.online_searching = false;
-            self.online_error = Some("Web 版暂不支持在线搜索".to_string());
-            cx.notify();
-            return;
-        }
         self.online_request_seq = self.online_request_seq.wrapping_add(1);
         let request_id = self.online_request_seq;
         self.online_searching = true;
@@ -1621,18 +1611,47 @@ impl AppView {
         self.online_query = query.clone();
         self.online_page = page;
         self.online_results.clear();
-        let (sender, receiver) = mpsc::channel();
-        self.online_search_rx = Some(receiver);
-        std::thread::spawn(move || {
-            let result = online::search(&query, page);
-            let _ = sender.send(SearchOutcome {
-                request_id,
-                query,
-                page,
-                result,
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn(async move |this, cx| {
+                let result = online::web_search(&query, page).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.online_request_seq != request_id {
+                        return;
+                    }
+                    this.online_searching = false;
+                    match result {
+                        Ok(items) => {
+                            this.online_results = items;
+                            this.online_error = None;
+                        }
+                        Err(error) => {
+                            this.online_results.clear();
+                            this.online_error = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (sender, receiver) = mpsc::channel();
+            self.online_search_rx = Some(receiver);
+            std::thread::spawn(move || {
+                let result = online::search(&query, page);
+                let _ = sender.send(SearchOutcome {
+                    request_id,
+                    query,
+                    page,
+                    result,
+                });
             });
-        });
-        cx.notify();
+            cx.notify();
+        }
     }
 
     fn start_online_download(
@@ -1646,42 +1665,142 @@ impl AppView {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (item, playlist_index);
-            self.toast(ToastKind::Warning, "Web 版暂不支持在线下载", cx);
+            let Some(playlist_name) = self
+                .config
+                .playlists
+                .get(playlist_index)
+                .map(|playlist| playlist.name.clone())
+            else {
+                self.toast(ToastKind::Warning, "目标播放列表不存在", cx);
+                return;
+            };
+            let item = item.clone();
+            let title = item.display_title();
+            let id = item.id.clone();
+            self.online_downloading_id = Some(id);
+            cx.spawn(async move |this, cx| {
+                let result = online::web_download(&item).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.online_downloading_id = None;
+                    match result {
+                        Ok((file_name, bytes)) => {
+                            let path = format!("Web MIDI/{file_name}");
+                            match MidiFile::from_bytes(&bytes, file_name) {
+                                Ok(midi) => {
+                                    this.midi_cache.insert(path.clone(), Arc::new(midi));
+                                    let target_index = this
+                                        .config
+                                        .playlists
+                                        .get(playlist_index)
+                                        .filter(|playlist| playlist.name == playlist_name)
+                                        .map(|_| playlist_index)
+                                        .or_else(|| {
+                                            this.config
+                                                .playlists
+                                                .iter()
+                                                .position(|playlist| {
+                                                    playlist.name == playlist_name
+                                                })
+                                        });
+                                    if let Some(target_index) = target_index {
+                                        let added = this.config.playlists[target_index]
+                                            .add_file(path.clone());
+                                        if target_index == this.config.current_playlist {
+                                            this.load_track(path.clone(), false, cx);
+                                            this.save_config_quiet(cx);
+                                            this.toast(
+                                                ToastKind::Success,
+                                                if added {
+                                                    format!(
+                                                        "已下载并加入当前播放列表：{title}"
+                                                    )
+                                                } else {
+                                                    format!("已下载：{title}")
+                                                },
+                                                cx,
+                                            );
+                                        } else {
+                                            this.save_config_quiet(cx);
+                                            this.toast(
+                                                ToastKind::Success,
+                                                format!(
+                                                    "已下载到播放列表「{playlist_name}」：{title}"
+                                                ),
+                                                cx,
+                                            );
+                                        }
+                                    } else {
+                                        this.toast(
+                                            ToastKind::Error,
+                                            format!(
+                                                "下载完成，但目标播放列表「{playlist_name}」已不存在；文件保存在 {path}"
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                }
+                                Err(error) => {
+                                    this.toast(
+                                        ToastKind::Error,
+                                        format!(
+                                            "下载的 MIDI 无法解析：{}",
+                                            short_error(&error)
+                                        ),
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            this.toast(
+                                ToastKind::Error,
+                                format!("下载失败：{error}"),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
             return;
         }
-        let Some(playlist_name) = self
-            .config
-            .playlists
-            .get(playlist_index)
-            .map(|playlist| playlist.name.clone())
-        else {
-            self.toast(ToastKind::Warning, "目标播放列表不存在", cx);
-            return;
-        };
-        let id = item.id.clone();
-        let title = item.display_title();
-        let item = item.clone();
-        let download_dir = self
-            .config_store
-            .path
-            .parent()
-            .map(|parent| parent.join("midishow"))
-            .unwrap_or_else(|| PathBuf::from("midishow"));
-        self.online_downloading_id = Some(id);
-        let (sender, receiver) = mpsc::channel();
-        self.online_download_rx = Some(receiver);
-        std::thread::spawn(move || {
-            let result = online::download(&item, &download_dir);
-            let _ = sender.send(DownloadOutcome {
-                id: item.id,
-                title,
-                playlist_index,
-                playlist_name,
-                result,
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(playlist_name) = self
+                .config
+                .playlists
+                .get(playlist_index)
+                .map(|playlist| playlist.name.clone())
+            else {
+                self.toast(ToastKind::Warning, "目标播放列表不存在", cx);
+                return;
+            };
+            let id = item.id.clone();
+            let title = item.display_title();
+            let item = item.clone();
+            let download_dir = self
+                .config_store
+                .path
+                .parent()
+                .map(|parent| parent.join("midishow"))
+                .unwrap_or_else(|| PathBuf::from("midishow"));
+            self.online_downloading_id = Some(id);
+            let (sender, receiver) = mpsc::channel();
+            self.online_download_rx = Some(receiver);
+            std::thread::spawn(move || {
+                let result = online::download(&item, &download_dir);
+                let _ = sender.send(DownloadOutcome {
+                    id: item.id,
+                    title,
+                    playlist_index,
+                    playlist_name,
+                    result,
+                });
             });
-        });
-        cx.notify();
+            cx.notify();
+        }
     }
 
     fn poll_online(&mut self, cx: &mut Context<Self>) -> bool {

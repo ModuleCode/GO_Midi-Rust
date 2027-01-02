@@ -13,8 +13,11 @@ use reqwest::blocking::Client;
 #[cfg(not(target_family = "wasm"))]
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 use serde::{Deserialize, Deserializer};
-#[cfg(not(target_family = "wasm"))]
 use serde_json::Value;
+#[cfg(target_family = "wasm")]
+use wasm_bindgen::JsCast;
+#[cfg(target_family = "wasm")]
+use wasm_bindgen_futures::JsFuture;
 
 pub(crate) const API_BASE: &str = "https://midishow.tdgzs.top";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -105,7 +108,6 @@ fn network_error(context: &str, error: reqwest::Error) -> String {
     format!("{context}：{}", short_error(error.to_string()))
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn short_error(mut message: String) -> String {
     message = message.replace('\n', " ").replace('\r', " ");
     let message = message.trim();
@@ -116,7 +118,6 @@ fn short_error(mut message: String) -> String {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn api_error(status: u16, body: &str) -> String {
     let message = serde_json::from_str::<Value>(body)
         .ok()
@@ -224,13 +225,140 @@ pub(crate) fn download(item: &OnlineMidi, download_dir: &Path) -> Result<PathBuf
 }
 
 #[cfg(target_family = "wasm")]
-pub(crate) fn search(_query: &str, _page: usize) -> Result<Vec<OnlineMidi>, String> {
-    Err("Web 版暂不支持在线搜索".to_string())
+fn js_error(error: wasm_bindgen::JsValue) -> String {
+    if let Ok(error) = error.clone().dyn_into::<js_sys::Error>() {
+        let message: String = error.message().into();
+        if !message.is_empty() {
+            return short_error(message);
+        }
+    }
+    short_error(error.as_string().unwrap_or_else(|| format!("{error:?}")))
 }
 
 #[cfg(target_family = "wasm")]
-pub(crate) fn download(_item: &OnlineMidi, _download_dir: &Path) -> Result<PathBuf, String> {
-    Err("Web 版暂不支持在线下载".to_string())
+async fn browser_fetch(url: &str) -> Result<web_sys::Response, String> {
+    let window = web_sys::window().ok_or_else(|| "浏览器窗口不可用".to_string())?;
+    let response = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|error| format!("网络请求失败：{}", js_error(error)))?;
+    response
+        .dyn_into::<web_sys::Response>()
+        .map_err(|_| "网络请求返回了无效响应".to_string())
+}
+
+#[cfg(target_family = "wasm")]
+async fn browser_response_text(response: &web_sys::Response) -> Result<String, String> {
+    let text = JsFuture::from(
+        response
+            .text()
+            .map_err(|error| format!("读取响应失败：{}", js_error(error)))?,
+    )
+    .await
+    .map_err(|error| format!("读取响应失败：{}", js_error(error)))?;
+    text.as_string()
+        .ok_or_else(|| "服务返回了无法识别的文本响应".to_string())
+}
+
+/// Browser-native search using `fetch` (the API sends permissive CORS headers,
+/// so this path needs no Caddy reverse-proxy workaround).
+#[cfg(target_family = "wasm")]
+pub(crate) async fn web_search(query: &str, page: usize) -> Result<Vec<OnlineMidi>, String> {
+    let encoded = js_sys::encode_uri_component(query).as_string().unwrap_or_default();
+    let url = format!("{API_BASE}/api/search?q={encoded}&page={page}");
+    let response = browser_fetch(&url).await?;
+    let status = response.status();
+    let text = browser_response_text(&response).await?;
+    if !(200..300).contains(&status) {
+        return Err(api_error(status, &text));
+    }
+    let value: Value = serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "MidiShow 搜索返回了无法识别的数据：{}",
+            short_error(error.to_string())
+        )
+    })?;
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("MidiShow 搜索服务返回失败")
+            .to_string());
+    }
+    let results = value
+        .get("results")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let items: Vec<OnlineMidi> = serde_json::from_value(results)
+        .map_err(|error| format!("解析搜索结果失败：{}", short_error(error.to_string())))?;
+    Ok(items.into_iter().filter(|item| !item.id.is_empty()).collect())
+}
+
+/// Browser-native download: `/api/fetch` returns a short-lived relative URL,
+/// then the file is fetched into WASM memory instead of the local disk. The
+/// AppView parses it with `MidiFile::from_bytes` and adds a virtual track path.
+#[cfg(target_family = "wasm")]
+pub(crate) async fn web_download(item: &OnlineMidi) -> Result<(String, Vec<u8>), String> {
+    let window = web_sys::window().ok_or_else(|| "浏览器窗口不可用".to_string())?;
+    let options = web_sys::RequestInit::new();
+    options.set_method("POST");
+    options.set_mode(web_sys::RequestMode::Cors);
+    let payload = serde_json::json!({ "id": item.id }).to_string();
+    options.set_body(&wasm_bindgen::JsValue::from_str(&payload));
+    let request = web_sys::Request::new_with_str_and_init(
+        &format!("{API_BASE}/api/fetch"),
+        &options,
+    )
+    .map_err(|error| format!("无法创建下载请求：{}", js_error(error)))?;
+    request
+        .headers()
+        .set("Content-Type", "application/json")
+        .map_err(|error| format!("无法设置下载请求头：{}", js_error(error)))?;
+    let response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|error| format!("获取下载地址失败：{}", js_error(error)))?;
+    let response: web_sys::Response = response
+        .dyn_into()
+        .map_err(|_| "下载服务返回了无效响应".to_string())?;
+    let status = response.status();
+    let text = browser_response_text(&response).await?;
+    if !(200..300).contains(&status) {
+        return Err(api_error(status, &text));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("下载服务返回了无法识别的数据：{error}"))?;
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("MidiShow 下载服务返回失败")
+            .to_string());
+    }
+    let raw_url = value
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "下载服务未返回文件地址".to_string())?;
+    let url = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url.to_string()
+    } else {
+        format!("{API_BASE}{raw_url}")
+    };
+    let response = browser_fetch(&url).await?;
+    let status = response.status();
+    let array = JsFuture::from(
+        response
+            .array_buffer()
+            .map_err(|error| format!("读取 MIDI 文件失败：{}", js_error(error)))?,
+    )
+    .await
+    .map_err(|error| format!("读取 MIDI 文件失败：{}", js_error(error)))?;
+    let bytes = js_sys::Uint8Array::new(&array).to_vec();
+    if !(200..300).contains(&status) {
+        return Err(api_error(status, &String::from_utf8_lossy(&bytes)));
+    }
+    if !bytes.starts_with(b"MThd") {
+        return Err("下载到的文件不是有效的 MIDI（缺少 MThd 文件头）".to_string());
+    }
+    Ok((safe_file_name(&item.title, &item.id), bytes))
 }
 
 /// 判断在线搜索结果是否已经出现在任意播放列表中：

@@ -427,7 +427,15 @@
 
 ### 2027-01-03：乐器颜色去重与空音轨清理
 
-- **唯一且分散的乐器颜色**：删除 `TRACK_COLORS` 4 色循环。新增 `hsl_to_rgb` 与 `track_color(index, total)`：按当前实际保留的音轨总数 `total` 将色相在 360° 色环上等距分配（起点偏移 8°），并以 `index % 3` 轮换饱和度/亮度（`0.68/0.60`、`0.58/0.68`、`0.78/0.54`）以进一步区分相邻颜色。钢琴卷帘音符与「乐器」侧栏色块都改为用这一函数，因此不再出现两条乐器同色或沿用前面空轨造成整体偏序的问题。单元测试 `unique_track_colors_and_empty_track_cleanup` 对 1–24 条音轨检查生成颜色集合无重复。
+- **唯一且分散的乐器颜色**：删除 `TRACK_COLORS` 4 色循环。新增 `TRACK_PALETTE`（23 个经色觉距离筛选的高对比度 RGB 颜色）与 `track_color(index, total)`：前 23 条音轨按优化后的固定顺序取色，前 8 色特意避开“第二个绿色/黄色”等近似色（红、蓝、黄、绿、紫、橙、青、粉……），不再让 drums 与 acoustic guitar 同时呈现绿色；超过 23 条时用黄金角 hue + 与固定调色板查重继续生成。钢琴卷帘音符与「乐器」侧栏色块共用该函数。单元测试 `unique_track_colors_and_empty_track_cleanup` 对 1–24 条音轨检查生成颜色集合无重复。
 - **移除 0 音符音轨**：`MidiFile::remove_empty_tracks()` 会丢弃 `notes_by_track` 为空的轨道及对应 `tracks` 条目，重写剩余 `RawNote.track_index` 并重算 `total_notes`。`finish_ai_transcription` 在解析 MuScriptor MIDI 后先检查 `total_notes == 0`（为 0 时进入失败页并提示“没有识别到可用的音符”），否则调用 `remove_empty_tracks()` 再进入「修改与调整」。此时侧栏不会显示 0 音符的 `音轨 1`，底部草稿音轨数也会减少。
 - **落盘也清理**：将 `encode_adjusted_midi` 提升为 `pub(crate)`，`finish_ai_transcription` 在 native 写盘前用它把已过滤音轨的 `MidiFile` 重编码为 `cleaned_bytes`，因此 midishow 中的文件、内存缓存和后续试听/确认使用的是同一组非空音轨。旧的原样 MuScriptor 字节不再直接写盘。
 - **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` 全量 **43 passed; 0 failed**（新增颜色去重/空轨清理测试）。本轮未修改、未构建 Web 端，未做界面截图验证。
+
+### 2027-01-03：调整页布局与试听修复
+
+- **下一步移至顶部**：`render_ai_tab` 只在 `Adjusting` 状态构造 primary `ai-confirm-adjustments` 按钮，并放在标题行 `header_actions` 的「上一步」之后、状态胶囊之前；底部 footer 只保留草稿名/音符数/音轨数。`confirm_ai_adjustments` 改为 `pub(crate)` 供渲染层调用。
+- **右侧栏可滚动**：钢琴卷帘右侧的 `sidebar` 增加 `.id("ai-adjustment-sidebar").min_h_0().overflow_y_scroll()`，窗口高度不足时「乐器」与「速度与小节」可纵向滚动，不再被裁切。
+- **图二钢琴卷帘缩放与平移**：`AiEditorState` 新增 `zoom_seconds`（默认 16 秒）与 `view_start`；`ai_visible_window` 统一处理跟随播放头居中与手动视窗。`plot` 变为 stateful，`.on_scroll` 根据滚动量指数缩放（向上滚放大、向下滚缩小、锚定鼠标所在时间位置），并在缩放后关闭自动跟随；`Shift+滚轮` / 水平滚动可平移。新增 `on_prepaint` 记录 `ai_roll_bounds`；左键按住拖动按像素差换算时间平移并关闭自动跟随；`on_mouse_up` 结束拖动。顶部提示改为「滚轮缩放 · Shift+滚轮或按住拖动平移」；「跟随播放头」重新开启时以当前缩放保持居中。BPM 改变时同步缩放 `zoom_seconds` / `view_start`，回开头/换拍号/恢复默认时把视窗回到起点。
+- **试听模式修复**：发现 Microsoft GS Wavetable Synth 经 `MIDI_MAPPER` 只能同时有一个打开句柄（Python 实测第二次 `midiOutOpen` 返回 4）。AI 调整页之前的独立预览 Engine 在暂停/切页后仍保持 `audition=true`，持续占用 MIDI 输出，导致回到「当前内容」开启「试听模式」时主引擎打不开设备并失败。现在 `release_ai_preview_engine` 在预览暂停、自然结束、修改速度/拍号、确认或切离 AI 页时 `shutdown()` 预览 Engine 并置空（同步 join worker，释放 MIDI 句柄）；若用户此前开着主引擎的试听模式，记录 `ai_preview_restore_audition` 并在释放后自动恢复。主引擎在 AI 预览开始前若 `snapshot.audition` 为真，先 `set_audition_mode(false)` 并等待约 80ms 释放句柄，再由新预览 Engine 打开试听；旧代码中不释放句柄的 `engine.pause()` 路径已移除。`poll_ai_editor` 自然结束时也走统一释放逻辑。
+- **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` **43 passed; 0 failed**。本轮未构建 Web 端，未进行界面截图实测。

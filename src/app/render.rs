@@ -181,6 +181,19 @@ impl AppView {
                     .on_click(cx.listener(|this, _, _, cx| this.ai_step_back(cx))),
             );
         }
+        if matches!(self.ai_transcription, AiTranscriptionState::Adjusting { .. }) {
+            header_actions = header_actions.child(
+                Button::new("ai-confirm-adjustments")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .primary()
+                    .icon(IconName::ArrowRight)
+                    .label("下一步：选择保存到的列表")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.confirm_ai_adjustments(cx)),
+                    ),
+            );
+        }
         let header_actions = header_actions.child(status_pill);
         let body = match &self.ai_transcription {
             AiTranscriptionState::Idle => div()

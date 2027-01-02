@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, Size, StyledExt as _};
@@ -21,6 +22,11 @@ const EDITOR_GRID: u32 = 0x2A323F;
 const EDITOR_TEXT: u32 = 0xDCE4EF;
 const EDITOR_MUTED: u32 = 0x91A0B5;
 const EDITOR_ACCENT: u32 = 0x2DD4BF;
+const TRACK_PALETTE: [u32; 23] = [
+    0xF6717A, 0x3874EC, 0xF4FF3B, 0x79D768, 0x9A38F1, 0xEE8E3B, 0x3FFAFE, 0xFE86DF,
+    0xD55ACF, 0x86FE9A, 0xCDC940, 0x978EFF, 0xF7DF95, 0x47F93B, 0xF83B8E, 0xFD3BFC,
+    0xA0FF5A, 0xFEA38B, 0x88FEE9, 0x42FCAB, 0x3F40FD, 0xE8503A, 0x3FC4EC,
+];
 
 #[derive(Clone, Debug)]
 pub(crate) struct AiEditorState {
@@ -31,6 +37,8 @@ pub(crate) struct AiEditorState {
     pub(crate) original_time_signature: (u8, u32),
     pub(crate) follow_performance: bool,
     pub(crate) follow_playhead: bool,
+    pub(crate) zoom_seconds: f64,
+    pub(crate) view_start: f64,
     pub(crate) playhead: f64,
     pub(crate) playing: bool,
     pub(crate) play_started_at: Option<Instant>,
@@ -55,6 +63,8 @@ impl AiEditorState {
             original_time_signature: time_signature,
             follow_performance: false,
             follow_playhead: true,
+            zoom_seconds: 16.0,
+            view_start: 0.0,
             playhead: 0.0,
             playing: false,
             play_started_at: None,
@@ -91,22 +101,58 @@ fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> u32 {
     (channel(red) << 16) | (channel(green) << 8) | channel(blue)
 }
 
-/// Generate an evenly-spaced hue wheel for the *whole* current track list.
-/// Adjacent tracks alternate saturation/lightness as well, so even large
-/// multi-instrument transcriptions do not look like near-identical colours.
-fn track_color(index: usize, total: usize) -> u32 {
-    let count = total.max(index + 1).max(1) as f32;
-    let hue = (index as f32 / count * 360.0 + 8.0) % 360.0;
-    let (saturation, lightness) = match index % 3 {
-        0 => (0.68, 0.60),
-        1 => (0.58, 0.68),
-        _ => (0.78, 0.54),
-    };
-    hsl_to_rgb(hue, saturation, lightness)
+/// High-contrast colours ordered by perceptual distance. The first eight avoid
+/// all "second green" / "second yellow" collisions that a naïve evenly-spaced
+/// hue wheel produces for a typical multi-instrument transcription.
+fn track_color(index: usize, _total: usize) -> u32 {
+    if let Some(&color) = TRACK_PALETTE.get(index) {
+        return color;
+    }
+    // Extremely long track lists: keep producing distinct colours after the
+    // hand-curated palette, avoiding exact collisions with it.
+    let mut hue =
+        (((index - TRACK_PALETTE.len()) as f32 * 137.508) + 13.0).rem_euclid(360.0);
+    loop {
+        let candidate = hsl_to_rgb(hue, 0.68, 0.62);
+        let duplicated = TRACK_PALETTE.contains(&candidate)
+            || (TRACK_PALETTE.len()..index)
+                .any(|previous| {
+                    hsl_to_rgb(
+                        (((previous - TRACK_PALETTE.len()) as f32 * 137.508) + 13.0)
+                            .rem_euclid(360.0),
+                        0.68,
+                        0.62,
+                    ) == candidate
+                });
+        if !duplicated {
+            return candidate;
+        }
+        hue = (hue + 137.508).rem_euclid(360.0);
+    }
 }
 
 fn signature_label((numerator, denominator): (u8, u32)) -> String {
     format!("{numerator}/{denominator}")
+}
+
+fn clamp_ai_zoom(span: f64, duration: f64) -> f64 {
+    let maximum = duration.max(0.05);
+    let minimum = maximum.min(0.5);
+    span.clamp(minimum, maximum)
+}
+
+/// Return `(visible_start_seconds, visible_span_seconds)`. A following view
+/// keeps the playhead centred; a manually zoomed view stays at `view_start`.
+fn ai_visible_window(editor: &AiEditorState, duration: f64) -> (f64, f64) {
+    let duration = duration.max(0.05);
+    let span = clamp_ai_zoom(editor.zoom_seconds, duration);
+    let maximum_start = (duration - span).max(0.0);
+    let start = if editor.follow_playhead {
+        (editor.playhead - span / 2.0).clamp(0.0, maximum_start)
+    } else {
+        editor.view_start.clamp(0.0, maximum_start)
+    };
+    (start, span)
 }
 
 fn push_vlq(bytes: &mut Vec<u8>, mut value: u32) {
@@ -266,9 +312,7 @@ impl AppView {
             editor.playhead = position.max(0.0);
         }
         if finished {
-            if let Some(engine) = self.ai_preview_engine.as_ref() {
-                engine.pause();
-            }
+            self.release_ai_preview_engine();
         }
         true
     }
@@ -313,6 +357,15 @@ impl AppView {
             self.engine.stop();
             self.snapshot = self.engine.snapshot();
         }
+        // MIDI_MAPPER (Microsoft GS Wavetable Synth) allows only one open
+        // handle. Relinquish the main 试听模式 output before starting our own
+        // engine, and remember to restore it once the preview stops.
+        if self.engine.snapshot().audition {
+            self.engine.set_audition_mode(false);
+            self.snapshot = self.engine.snapshot();
+            self.ai_preview_restore_audition = true;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
         let engine = self.ensure_ai_preview_engine();
         engine.load_midi(preview);
         if position > 0.0 {
@@ -321,15 +374,25 @@ impl AppView {
         engine.play();
     }
 
+    fn release_ai_preview_engine(&mut self) {
+        if let Some(engine) = self.ai_preview_engine.take() {
+            engine.pause();
+            engine.shutdown();
+        }
+        if self.ai_preview_restore_audition {
+            self.ai_preview_restore_audition = false;
+            self.engine.set_audition_mode(true);
+            self.snapshot = self.engine.snapshot();
+        }
+    }
+
     pub(crate) fn stop_ai_preview_playback(&mut self) {
         let _ = self.poll_ai_editor();
         if let Some(editor) = self.ai_edit.as_mut() {
             editor.playing = false;
             editor.play_started_at = None;
         }
-        if let Some(engine) = self.ai_preview_engine.as_ref() {
-            engine.pause();
-        }
+        self.release_ai_preview_engine();
     }
 
     fn toggle_ai_adjustment_play(&mut self, cx: &mut Context<Self>) {
@@ -338,13 +401,7 @@ impl AppView {
             return;
         };
         if playing {
-            if let Some(engine) = self.ai_preview_engine.as_ref() {
-                engine.pause();
-            }
-            if let Some(editor) = self.ai_edit.as_mut() {
-                editor.playing = false;
-                editor.play_started_at = None;
-            }
+            self.stop_ai_preview_playback();
         } else {
             let duration = self
                 .ai_edit
@@ -369,6 +426,7 @@ impl AppView {
     fn restart_ai_adjustment_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.ai_edit.as_mut() {
             editor.playhead = 0.0;
+            editor.view_start = 0.0;
             editor.play_started_position = 0.0;
             if editor.playing {
                 editor.play_started_at = Some(Instant::now());
@@ -381,7 +439,15 @@ impl AppView {
     }
 
     fn set_ai_follow_playhead(&mut self, follow: bool, cx: &mut Context<Self>) {
+        let duration = self.ai_editor_display_duration();
         if let Some(editor) = self.ai_edit.as_mut() {
+            if !follow && editor.follow_playhead {
+                if let Some(duration) = duration {
+                    let (start, span) = ai_visible_window(editor, duration);
+                    editor.view_start = start;
+                    editor.zoom_seconds = span;
+                }
+            }
             editor.follow_playhead = follow;
         }
         cx.notify();
@@ -449,6 +515,7 @@ impl AppView {
         editor.playing = false;
         editor.play_started_at = None;
         editor.playhead = 0.0;
+        editor.view_start = 0.0;
         cx.notify();
     }
 
@@ -477,6 +544,10 @@ impl AppView {
             .unwrap_or(0.0);
         let duration = original_duration * base_bpm / next_bpm;
         editor.playhead = (editor.playhead * previous_bpm / next_bpm).clamp(0.0, duration);
+        let zoom_factor = previous_bpm / next_bpm;
+        editor.zoom_seconds = clamp_ai_zoom(editor.zoom_seconds * zoom_factor, duration);
+        editor.view_start = (editor.view_start * zoom_factor)
+            .clamp(0.0, (duration - editor.zoom_seconds).max(0.0));
         cx.notify();
     }
 
@@ -491,6 +562,7 @@ impl AppView {
             editor.playing = false;
             editor.play_started_at = None;
             editor.playhead = 0.0;
+            editor.view_start = 0.0;
         }
         cx.notify();
     }
@@ -504,11 +576,12 @@ impl AppView {
             editor.playing = false;
             editor.play_started_at = None;
             editor.playhead = 0.0;
+            editor.view_start = 0.0;
         }
         cx.notify();
     }
 
-    fn confirm_ai_adjustments(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_ai_adjustments(&mut self, cx: &mut Context<Self>) {
         self.stop_ai_preview_playback();
         if let Some(engine) = self.ai_preview_engine.as_ref() {
             engine.stop();
@@ -570,6 +643,157 @@ impl AppView {
         cx.notify();
     }
 
+    fn ai_editor_display_duration(&self) -> Option<f64> {
+        let editor = self.ai_edit.as_ref()?;
+        let midi = self.midi_cache.get(&editor.midi_path)?;
+        let scale = if editor.bpm > 0.0 {
+            midi.bpm / editor.bpm
+        } else {
+            1.0
+        };
+        Some((midi.length * scale).max(0.05))
+    }
+
+    fn zoom_ai_roll(
+        &mut self,
+        delta_y: f32,
+        anchor_fraction: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(duration) = self.ai_editor_display_duration() else {
+            return;
+        };
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        let (old_start, old_span) = ai_visible_window(editor, duration);
+        let new_span = clamp_ai_zoom(old_span * (-(delta_y as f64) * 0.14).exp(), duration);
+        let fraction = anchor_fraction.unwrap_or(0.5).clamp(0.0, 1.0);
+        let anchor_time = old_start + old_span * fraction;
+        let maximum_start = (duration - new_span).max(0.0);
+        editor.zoom_seconds = new_span;
+        editor.view_start = (anchor_time - new_span * fraction).clamp(0.0, maximum_start);
+        editor.follow_playhead = false;
+        cx.notify();
+    }
+
+    fn pan_ai_roll(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some(duration) = self.ai_editor_display_duration() else {
+            return;
+        };
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        let (start, span) = ai_visible_window(editor, duration);
+        let maximum_start = (duration - span).max(0.0);
+        let delta_seconds = (delta as f64) * span * 0.09;
+        editor.zoom_seconds = span;
+        editor.view_start = (start - delta_seconds).clamp(0.0, maximum_start);
+        editor.follow_playhead = false;
+        cx.notify();
+    }
+
+    fn on_ai_roll_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let (delta_x, delta_y) = match event.delta {
+            ScrollDelta::Pixels(point) => (point.x.as_f32() / 50.0, point.y.as_f32() / 50.0),
+            ScrollDelta::Lines(point) => (point.x, point.y),
+        };
+        if event.modifiers.shift {
+            self.pan_ai_roll(delta_x + delta_y, cx);
+            return;
+        }
+        if delta_x.abs() > delta_y.abs() && delta_x != 0.0 {
+            self.pan_ai_roll(delta_x, cx);
+            return;
+        }
+        if delta_y == 0.0 {
+            return;
+        }
+        let anchor = self.ai_roll_bounds.and_then(|bounds| {
+            let width = bounds.size.width.as_f32();
+            if width <= 0.0 {
+                return None;
+            }
+            Some(
+                ((event.position.x.as_f32() - bounds.origin.x.as_f32()) / width)
+                    .clamp(0.0, 1.0) as f64,
+            )
+        });
+        self.zoom_ai_roll(delta_y, anchor, cx);
+    }
+
+    fn on_ai_roll_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(duration) = self.ai_editor_display_duration() else {
+            return;
+        };
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        let (start, _) = ai_visible_window(editor, duration);
+        self.ai_roll_pan = Some((event.position.x.as_f32(), start));
+        cx.notify();
+    }
+
+    fn on_ai_roll_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.ai_roll_pan = None;
+            return;
+        }
+        let Some((start_x, drag_start)) = self.ai_roll_pan else {
+            return;
+        };
+        let delta_x = event.position.x.as_f32() - start_x;
+        if delta_x.abs() < 1.0 {
+            return;
+        }
+        let Some(bounds) = self.ai_roll_bounds else {
+            return;
+        };
+        let width = bounds.size.width.as_f32();
+        if width <= 0.0 {
+            return;
+        }
+        let Some(duration) = self.ai_editor_display_duration() else {
+            return;
+        };
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        let span = clamp_ai_zoom(editor.zoom_seconds, duration);
+        let maximum_start = (duration - span).max(0.0);
+        editor.zoom_seconds = span;
+        editor.view_start =
+            (drag_start - delta_x as f64 / width as f64 * span).clamp(0.0, maximum_start);
+        editor.follow_playhead = false;
+        cx.notify();
+    }
+
+    fn on_ai_roll_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left {
+            self.ai_roll_pan = None;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn render_ai_adjustment_panel(&self, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
         let Some(editor) = self.ai_edit.as_ref() else {
@@ -598,18 +822,8 @@ impl AppView {
         } else {
             1.0
         };
-        let duration = (midi.length * scale).max(0.01);
-        let window_span = if editor.follow_playhead {
-            duration.min(16.0)
-        } else {
-            duration
-        };
-        let window_start = if editor.follow_playhead {
-            (editor.playhead - window_span / 2.0)
-                .clamp(0.0, (duration - window_span).max(0.0))
-        } else {
-            0.0
-        };
+        let duration = (midi.length * scale).max(0.05);
+        let (window_start, window_span) = ai_visible_window(editor, duration);
         let window_end = window_start + window_span;
         let to_fraction = |time: f64| -> f32 {
             ((time - window_start) / window_span).clamp(0.0, 1.0) as f32
@@ -748,6 +962,28 @@ impl AppView {
                     .bg(col(EDITOR_ACCENT)),
             );
         }
+        let bounds_view = view.clone();
+        let plot = plot
+            .id("ai-roll-plot")
+            .on_prepaint(move |bounds, _, cx| {
+                bounds_view.update(cx, |this, _| {
+                    this.ai_roll_bounds = Some(bounds);
+                });
+            })
+            .on_scroll(cx.listener(|this, event, _, cx| {
+                this.on_ai_roll_scroll(event, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| this.on_ai_roll_mouse_down(event, cx)),
+            )
+            .on_mouse_move(
+                cx.listener(|this, event, _, cx| this.on_ai_roll_mouse_move(event, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| this.on_ai_roll_mouse_up(event, cx)),
+            );
 
         let play_button = Button::new("ai-edit-play")
             .with_size(Size::Medium)
@@ -790,7 +1026,7 @@ impl AppView {
                 div()
                     .text_size(px(10.5))
                     .text_color(col(MUTED))
-                    .child("修改速度或拍号后，点击下一步保存调整"),
+                    .child("滚轮缩放 · Shift+滚轮或按住拖动平移"),
             );
 
         let track_rows: Vec<_> = midi
@@ -1076,11 +1312,14 @@ impl AppView {
             );
 
         let sidebar = div()
+            .id("ai-adjustment-sidebar")
             .w(px(300.))
             .flex()
             .flex_col()
             .gap_2()
             .flex_shrink_0()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(instrument_card)
             .child(tempo_card);
         let roll = div()
@@ -1111,17 +1350,6 @@ impl AppView {
                         midi.total_notes,
                         midi.tracks.len()
                     )),
-            )
-            .child(
-                Button::new("ai-confirm-adjustments")
-                    .with_size(Size::Medium)
-                    .shadow_xs()
-                    .primary()
-                    .icon(IconName::ArrowRight)
-                    .label("下一步：选择保存到的列表")
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.confirm_ai_adjustments(cx)),
-                    ),
             );
 
         div()

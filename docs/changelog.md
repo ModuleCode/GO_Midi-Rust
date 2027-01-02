@@ -460,3 +460,11 @@
 - **曲目列表右键菜单**：给 `render_track_row` 的 row 添加 GPUI Kit `ContextMenuExt::context_menu`，菜单包含「重命名」和 danger「删除」两项。右键任意曲目，选择「重命名」打开 `DialogKind::RenameTrack(usize)` 输入框（复用 `dialog_input`，预填原文件名）；确认调用 `rename_track_file`。选择「删除」调用已有的 `remove_track(index, cx)`（仅从当前播放列表移除，不删磁盘文件），和行尾垃圾桶按钮语义一致。
 - **通用重命名路径维护**：把原 `rename_ai_midi_file` 的具体逻辑抽成 `rename_midi_file_by_path(old_path, input, cx)`，供 AI 完成页重命名与列表右键重命名共用：检查目标重名（磁盘 / midi_cache / 所有播放列表），执行 `std::fs::rename`，更新所有播放列表条目、`config.last_file`、`loaded_path`、已载入的 `self.midi.name/path`、`midi_cache` 键、`ai_edit.midi_path` 以及 `Ready` / `Adjusting` 的 MIDI name/path。`normalize_ai_midi_stem` 的去后缀、非法字符与空名校验对两者一致。
 - **检查**：`cargo test --release --lib` **44 passed; 0 failed**；本轮未构建 Web 端，未做界面截图实测。
+
+### 2027-01-03：转录结束后释放 MuScriptor Python 内存
+
+- **问题定位**：后台原本在首次转换后常驻到桌面程序退出，`large` 模型会长期占用约 1.17GB（GPU 启动实测更高）。同时 Windows `.venv-muscriptor\Scripts\python.exe` 是 venv 启动器，会再启动真正的 base Python 子进程；实测 `Child::kill()` 只杀掉启动器，真正持有模型的子进程仍在运行。因此即使结束后台也会残留内存。
+- **请求级释放**：`ManagedBackend` 新增 `generation` 与 `active_requests`；`ensure_backend` 改为返回 RAII `BackendLease`，复用健康后台时 `active_requests += 1`，启动新后台时 generation 递增且计数为 1。`run` 在请求期间持有 lease；无论成功、失败或取消返回，drop 时调用 `release_backend_generation`，只对匹配的 generation 递减，最后一个活动请求归零即从全局 slot 取出后台并终止。新请求与旧请求重叠时不会误杀新后台。
+- **杀整棵进程树**：新增 `terminate_backend_child`：Windows 优先执行隐藏的 `taskkill.exe /PID <pid> /T /F`，随后再 `child.kill()` + `wait()` 兜底；所有旧后台替换、启动超时清理均改用它。实测 `taskkill /T /F` 会同时终止小内存 venv 启动器和约 3.4GB 的真实 Python 子进程；此前手动 `Stop-Process` 启动器后真实 Python 仍残留，已被手工清理。
+- **行为变化**：转换完成后后台不再常驻，内存归还；下一次点「开始转换」会重新启动并加载模型（GPU large 预热约数秒，CPU 依机器而定）。Python parent-pid watchdog 仍作为桌面异常退出时的兜底。
+- **检查**：`cargo check --release --lib` / `cargo test --release --lib` **44 passed; 0 failed**；未做完整界面转录实测，未构建 Web 端。

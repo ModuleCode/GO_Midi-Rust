@@ -60,7 +60,7 @@ MuScriptor（Kyutai × Mirelo，[上游仓库](https://github.com/muscriptor/mus
 
 - 在「AI音乐转MIDI」选择音频并点击 **「开始转换」** 后，`go-midi-ai` 后台线程找到仓库内的 `backend/muscriptor_server.py` 和 `.venv-muscriptor` 的 Python，自动以隐藏进程启动 MuScriptor large（默认端口 8222，占用时选空闲端口）。
 - 后台加载模型完成后，Rust 通过 `/health` 检查，然后用 multipart 上传音频到 `/transcribe`；`progress` SSE 的 `completed/total` 更新进度条，`transcription_complete` 里的 MIDI 进入「修改与调整」。
-- 同一个后台在当前程序生命周期内复用；桌面程序退出时，Python 端的 parent-pid watchdog 自动结束后台。启动日志位于 `%TEMP%\go-midi-muscriptor-backend.log`。
+- 后台按转换请求租用：一次转录成功、失败或取消后，最后一个活动请求结束就会终止整个 Python 进程树并释放模型内存；下一次转换会按需重新启动并加载模型。Windows 的 `.venv-muscriptor\Scripts\python.exe` 只是启动器，实际解释器是它的子进程，因此用进程树终止而不是只杀启动器。桌面程序意外退出时仍由 Python 端的 parent-pid watchdog 兜底。启动日志位于 `%TEMP%\go-midi-muscriptor-backend.log`。
 
 首次准备仅需完成下面的模型许可与 token：
 

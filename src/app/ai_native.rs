@@ -13,6 +13,7 @@ use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -43,11 +44,77 @@ struct ManagedBackend {
     model: AiModelSize,
     device: AiDevice,
     child: Child,
+    generation: u64,
+    active_requests: usize,
+}
+
+/// An acquired request against the managed backend. Dropping the lease releases
+/// the MuScriptor process tree as soon as the last active request has ended.
+struct BackendLease {
+    base: String,
+    generation: Option<u64>,
+}
+
+impl Drop for BackendLease {
+    fn drop(&mut self) {
+        if let Some(generation) = self.generation {
+            release_backend_generation(generation);
+        }
+    }
+}
+
+fn next_backend_generation() -> u64 {
+    static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 fn managed_backend() -> &'static Mutex<Option<ManagedBackend>> {
     static BACKEND: OnceLock<Mutex<Option<ManagedBackend>>> = OnceLock::new();
     BACKEND.get_or_init(|| Mutex::new(None))
+}
+
+/// Stop the interpreter and its launcher. The venv `Scripts/python.exe` is a
+/// redirector: `Child::kill` only kills that small launcher and leaves the real
+/// Python process (holding the model in memory) alive. `taskkill /T` terminates
+/// the whole process tree; the fallback still cleans up the direct child on
+/// other platforms.
+fn terminate_backend_child(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill.exe")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn release_backend_generation(generation: u64) {
+    let to_stop = {
+        let mut slot = managed_backend()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let should_take = match slot.as_mut() {
+            Some(active) if active.generation == generation => {
+                active.active_requests = active.active_requests.saturating_sub(1);
+                active.active_requests == 0
+            }
+            _ => false,
+        };
+        if should_take {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some(mut backend) = to_stop {
+        terminate_backend_child(&mut backend.child);
+    }
 }
 
 fn configured_backend_url() -> Option<String> {
@@ -169,16 +236,21 @@ fn backend_healthy(client: &Client, base: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Return the backend base URL, starting the vendored MuScriptor worker on
-/// demand. The worker stays alive for this app process and the Python side
-/// exits through its parent-pid watchdog when the desktop app closes.
+/// Acquire the backend for one transcription request, starting the vendored
+/// MuScriptor worker on demand. The returned lease releases the Python process
+/// tree after the last request finishes, so the large model does not stay
+/// resident while the app is idle; the parent-pid watchdog remains a crash
+/// fallback.
 fn ensure_backend(
     sender: &Sender<NativeAiEvent>,
     model: AiModelSize,
     device: AiDevice,
-) -> Result<String, String> {
+) -> Result<BackendLease, String> {
     if let Some(base) = configured_backend_url() {
-        return Ok(base);
+        return Ok(BackendLease {
+            base,
+            generation: None,
+        });
     }
 
     let health = Client::builder()
@@ -197,13 +269,15 @@ fn ensure_backend(
             && active.device == device
             && backend_healthy(&health, &active.base)
         {
-            return Ok(active.base.clone());
+            active.active_requests += 1;
+            return Ok(BackendLease {
+                base: active.base.clone(),
+                generation: Some(active.generation),
+            });
         }
-        let _ = active.child.kill();
-        let _ = active.child.wait();
     }
-    if slot.is_some() {
-        *slot = None;
+    if let Some(mut stale) = slot.take() {
+        terminate_backend_child(&mut stale.child);
     }
 
     let script = find_muscriptor_script().ok_or_else(|| {
@@ -298,17 +372,22 @@ fn ensure_backend(
             ));
         }
         if backend_healthy(&health, &base) {
+            let generation = next_backend_generation();
             *slot = Some(ManagedBackend {
                 base: base.clone(),
                 model,
                 device,
                 child,
+                generation,
+                active_requests: 1,
             });
-            return Ok(base);
+            return Ok(BackendLease {
+                base,
+                generation: Some(generation),
+            });
         }
         if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_backend_child(&mut child);
             let tail = backend_log_tail(&log_path);
             return Err(format!(
                 "MuScriptor {model} 后台在 {} 秒内未就绪。后台日志（{}）：{tail}",
@@ -431,7 +510,8 @@ fn run(
     model: AiModelSize,
     device: AiDevice,
 ) -> Result<(), String> {
-    let base = ensure_backend(sender, model, device)?;
+    let backend = ensure_backend(sender, model, device)?;
+    let base = &backend.base;
     report(
         sender,
         "正在上传音频到本机 MuScriptor 后台…",

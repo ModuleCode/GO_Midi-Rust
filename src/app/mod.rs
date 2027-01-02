@@ -19,7 +19,7 @@ use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue, ValueMapping};
-use gpui_kit::component::{IconName, StyledExt as _};
+use gpui_kit::component::{IconName, StyledExt as _, WindowExt as _};
 use gpui_kit::*;
 
 use crate::core::config::{AiDevice, AiModelSize, AppConfig, ConfigStore, PlayMode, Playlist};
@@ -461,8 +461,6 @@ pub struct AppView {
     pub(crate) online_search_rx: Option<Receiver<SearchOutcome>>,
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
-    /// Persistent top-right error alert for the last failed online download.
-    pub(crate) download_alert: Option<String>,
     pub(crate) ai_transcription: AiTranscriptionState,
     pub(crate) ai_edit: Option<ai_editor::AiEditorState>,
     pub(crate) ai_preview_engine: Option<Arc<Engine>>,
@@ -1005,7 +1003,6 @@ impl AppView {
             online_search_rx: None,
             online_downloading_id: None,
             online_download_rx: None,
-            download_alert: None,
             ai_transcription: AiTranscriptionState::Idle,
             ai_edit: None,
             ai_preview_engine: None,
@@ -1609,7 +1606,7 @@ impl AppView {
         if self.poll_ai_native(cx) {
             redraw = true;
         }
-        if self.poll_online(cx) {
+        if self.poll_online(window, cx) {
             redraw = true;
         }
 
@@ -2309,7 +2306,6 @@ impl AppView {
         if self.online_downloading_id.is_some() {
             return;
         }
-        self.download_alert = None;
         #[cfg(target_family = "wasm")]
         {
             let Some(playlist_name) = self
@@ -2442,7 +2438,7 @@ impl AppView {
         }
     }
 
-    fn poll_online(&mut self, cx: &mut Context<Self>) -> bool {
+    fn poll_online(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         if let Some(result) = self.online_search_rx.as_ref().map(|rx| rx.try_recv()) {
             match result {
@@ -2533,7 +2529,7 @@ impl AppView {
                             }
                         }
                         Err(error) => {
-                            self.show_download_error(error, cx);
+                            self.show_download_error(window, cx, error);
                         }
                     }
                     changed = true;
@@ -2542,7 +2538,7 @@ impl AppView {
                 Err(TryRecvError::Disconnected) => {
                     self.online_download_rx = None;
                     self.online_downloading_id = None;
-                    self.show_download_error("下载请求异常中断", cx);
+                    self.show_download_error(window, cx, "下载请求异常中断");
                     changed = true;
                 }
             }
@@ -2600,14 +2596,27 @@ impl AppView {
         cx.notify();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn show_download_error(
         &mut self,
-        detail: impl Into<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
+        detail: impl Into<String>,
     ) {
-        let message = format!("下载失败：{}", detail.into());
-        self.download_alert = Some(message.clone());
-        self.toast(ToastKind::Error, message, cx);
+        let detail: String = detail.into();
+        self.toast(ToastKind::Error, format!("下载失败：{detail}"), cx);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title("下载错误")
+                .description(detail.clone())
+                .ok_text("知道了")
+                .on_ok(|_, _, _| true)
+        });
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn show_download_error(&mut self, detail: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast(ToastKind::Error, format!("下载失败：{}", detail.into()), cx);
     }
 
     fn save_config(&mut self, cx: &mut Context<Self>) {

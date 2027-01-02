@@ -6,7 +6,6 @@
 
 use super::*;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{
     Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
 };
@@ -71,32 +70,6 @@ impl AppView {
         root.child(self.render_status_bar(window, cx))
             .children(self.render_dialog_overlay(window, cx))
             .children(self.render_picker_overlay(window, cx))
-            .children(self.render_download_alert(cx))
-    }
-
-    fn render_download_alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let message = self.download_alert.clone()?;
-        let view = cx.entity();
-        Some(
-            div()
-                .id("download-error-alert-layer")
-                .absolute()
-                .top(px(8.))
-                .right(px(12.))
-                .w(px(460.))
-                .occlude()
-                .child(
-                    Alert::error("download-error-alert", message)
-                        .w_full()
-                        .on_close(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.download_alert = None;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .into_any_element(),
-        )
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> Div {

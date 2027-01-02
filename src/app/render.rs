@@ -41,25 +41,27 @@ impl AppView {
             .text_color(col(TEXT))
             .overflow_hidden()
             .child(self.render_tab_bar(cx));
-        if self.active_tab == AppTab::Online {
-            root = root.child(self.render_online_tab(window, cx));
-        } else {
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(5.))
-                    .px_4()
-                    .pt_2()
-                    .pb_2()
-                    .child(self.render_playlist_panel(window, cx).flex_1().min_h_0())
-                    .child(self.render_transport_row(cx))
-                    .child(self.render_progress_row(cx))
-                    .child(self.render_control_groups(cx))
-                    .child(self.render_channels_collapsible(cx)),
-            );
+        match self.active_tab {
+            AppTab::Online => root = root.child(self.render_online_tab(window, cx)),
+            AppTab::Ai => root = root.child(self.render_ai_tab(window, cx)),
+            AppTab::Local => {
+                root = root.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(5.))
+                        .px_4()
+                        .pt_2()
+                        .pb_2()
+                        .child(self.render_playlist_panel(window, cx).flex_1().min_h_0())
+                        .child(self.render_transport_row(cx))
+                        .child(self.render_progress_row(cx))
+                        .child(self.render_control_groups(cx))
+                        .child(self.render_channels_collapsible(cx)),
+                );
+            }
         }
         root.child(self.render_status_bar(window, cx))
             .children(self.render_dialog_overlay(window, cx))
@@ -68,7 +70,11 @@ impl AppView {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
-        let selected = if self.active_tab == AppTab::Local { 0 } else { 1 };
+        let selected = match self.active_tab {
+            AppTab::Local => 0,
+            AppTab::Online => 1,
+            AppTab::Ai => 2,
+        };
         div()
             .h_flex()
             .items_center()
@@ -84,11 +90,12 @@ impl AppView {
                     .selected_index(selected)
                     .child(Tab::new().label("当前内容"))
                     .child(Tab::new().label("联网内容"))
+                    .child(Tab::new().label("AI相关内容"))
                     .on_click(move |index, _window, cx| {
-                        let active = if *index == 1 {
-                            AppTab::Online
-                        } else {
-                            AppTab::Local
+                        let active = match *index {
+                            1 => AppTab::Online,
+                            2 => AppTab::Ai,
+                            _ => AppTab::Local,
                         };
                         view.update(cx, |this, cx| {
                             if this.active_tab != active {
@@ -102,11 +109,67 @@ impl AppView {
                 div()
                     .text_size(px(10.5))
                     .text_color(col(MUTED))
-                    .child(if self.active_tab == AppTab::Online {
-                        "MidiShow 在线曲库 · 搜索并下载 MIDI"
-                    } else {
-                        "本地播放列表与演奏控制"
+                    .child(match self.active_tab {
+                        AppTab::Online => "MidiShow 在线曲库 · 搜索并下载 MIDI",
+                        AppTab::Ai => "AI 相关功能与内容",
+                        AppTab::Local => "本地播放列表与演奏控制",
                     }),
+            )
+    }
+
+    fn render_ai_tab(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .px_4()
+            .pt_2()
+            .pb_2()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("AI相关内容"),
+                    )
+                    .child(pill("敬请期待", col(AMBER_DARK), col(AMBER))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(col(SURFACE))
+                    .border_1()
+                    .border_color(col(BORDER_SOFT))
+                    .child(icon(IconName::Bot, 36., col(FAINT)))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(col(TEXT_SOFT))
+                            .child("AI相关内容"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(col(MUTED))
+                            .text_align(TextAlign::Center)
+                            .child("这里将展示与 AI 相关的功能与内容。"),
+                    ),
             )
     }
 
@@ -1437,6 +1500,8 @@ impl AppView {
                 "联网内容 · 搜索 MidiShow 曲库并下载 MIDI · 下载后加入当前播放列表".into(),
                 col(MUTED),
             )
+        } else if self.active_tab == AppTab::Ai {
+            ("AI相关内容 · 敬请期待".into(), col(MUTED))
         } else if self.snapshot.status == EngineStatus::Scheduled {
             if let Some(original) = self.schedule_original_target_ms {
                 let remaining = (original - NtpClock::global().now_unix_ms()).max(0.0);

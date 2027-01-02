@@ -267,7 +267,7 @@ cargo install wasm-bindgen-cli --version 0.2.132 --locked
 powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 ```
 
-Web 版支持**本地 MIDI 导入、真实播放进度和 MidiShow 在线搜索/下载**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。切换到「联网内容」可搜索 MidiShow 曲库，下载到所选播放列表并直接载入播放（下载文件同样只保存在页面内存中）。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出与 NTP 仍不可用；导入/下载的文件和设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](web/README.md)，截图见 [`docs/preview-web.png`](docs/preview-web.png)。
+Web 版支持**本地 MIDI 导入、真实播放进度和 MidiShow 在线搜索/下载**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。切换到「联网内容」可搜索 MidiShow 曲库，下载到所选播放列表并直接载入播放（下载文件同样只保存在页面内存中）。顶部第三个 Tab「AI相关内容」当前为占位页，后续可接入 AI 功能。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出与 NTP 仍不可用；导入/下载的文件和设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](web/README.md)，截图见 [`docs/preview-web.png`](docs/preview-web.png)。
 
 ![GO_MIDI! WebAssembly 版](docs/preview-web.png)
 
@@ -628,6 +628,14 @@ GO_Midi-Rust/（仓库根目录）
 ![Web 版在线下载后显示已下载与当前曲目信息](docs/preview-web-online-download.png)
 
 ![Web 版下载到当前播放列表并开始播放](docs/preview-web-online-loaded.png)
+
+### 2027-01-02：顶部新增「AI相关内容」Tab
+
+- 在共享 `AppTab` / `TabBar` 中新增第三个标签「AI相关内容」，位于「联网内容」右侧；选中索引、点击分发、顶部右侧说明与状态栏都补齐第三个分支。桌面版与 Web 版共用同一渲染代码，因此两边同时生效。
+- 新增 AI 内容占位页：顶部为「AI相关内容」标题与「敬请期待」标记，主体为带 `Bot` 图标的留白卡片和「这里将展示与 AI 相关的功能与内容。」说明，便于后续接入具体 AI 功能。
+- 验证：Web 版在 Edge 159 headless WebGL2、1622×1036 与 1000×740 视口下确认 Tab 位置在「联网内容」之后，点击可切换到占位页并正常切回「当前内容」「联网内容」；桌面 Release 已重建为 20,583,936 字节并完成启动/关闭冒烟验证，Windows `cargo test` 仍为 39 passed。
+
+![顶部新增「AI相关内容」Tab](docs/preview-web-ai-tab.png)
 
 ## 测试与验证
 

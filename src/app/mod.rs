@@ -50,6 +50,7 @@ pub struct Toast {
 pub(crate) enum AppTab {
     Local,
     Online,
+    Ai,
 }
 
 /// 播放列表 Combobox 的选项：带文件夹图标、名称与曲目数量。

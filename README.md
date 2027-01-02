@@ -69,7 +69,7 @@ MuScriptor（Kyutai × Mirelo，[上游仓库](https://github.com/muscriptor/mus
 3. 在仓库根目录（或 `dist`）创建 `.env` 文件：`HF_TOKEN=hf_...`，或给桌面进程设置同名环境变量；详细路径和可选参数见 [MuScriptor 后端说明](backend/README.md)。
 4. 若在新机器上：运行 `.\scripts\start-muscriptor.ps1 -SetupOnly` 创建 `.venv-muscriptor`、安装 CPU PyTorch 与 vendored MuScriptor 源码（本机已完成）。
 
-模型权重不随仓库分发，约 5.5 GB；首次推理会自动下载到 Hugging Face 缓存。`large` 对显存要求较高，必要时设置 `GO_MIDI_MUSCRIPTOR_DEVICE=cpu` 或 `GO_MIDI_MUSCRIPTOR_DTYPE=float16`。
+模型权重不随仓库分发，`large` 约 5.5 GB，首次推理会自动下载到 Hugging Face 缓存。第二步提供两排 Toggle 分段选项：**运行设备 `CPU / GPU`**、**模型大小 `small / medium / large`**，默认 `CPU / large`，选择会保存到配置。GPU 选择需要 CUDA 版 PyTorch，Rust 会自动以 `--device cuda --dtype float16` 启动后台；切换设备或模型后，下次「开始转换」会自动重启后台。GTX 1650 4GB 尝试 large + float16 仍可能显存不足，可在界面直接切到 medium / small 或 CPU。
 
 识别完成后进入「修改与调整」：钢琴卷帘按 MuScriptor 返回的乐器音轨着色，支持试听、S 独奏、静音、悬停淡化、速度和拍号调整。第 2–4 步右上角有「上一步」可退回；回退时停止试听，转换中返回则中止当前请求并忽略结果。生成结果为实验性转录，可能包含识别误差。
 

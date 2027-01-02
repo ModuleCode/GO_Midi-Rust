@@ -23,7 +23,7 @@ if (-not (Test-Path $venvPython)) {
     if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed." }
     & $venvPython -m pip install --disable-pip-version-check torch torchaudio --index-url $TorchIndexUrl
     if ($LASTEXITCODE -ne 0) { throw "PyTorch installation failed." }
-    & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $repo "backend\requirements.txt")
+    & $venvPython -m pip install --disable-pip-version-check -e (Join-Path $repo "third_party\muscriptor")
     if ($LASTEXITCODE -ne 0) { throw "MuScriptor installation failed." }
 }
 

@@ -6,7 +6,9 @@
 
 use super::*;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle};
+use gpui_kit::component::button::{
+    Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _,
+};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::group_box::GroupBox;
@@ -232,7 +234,7 @@ impl AppView {
                             if cfg!(target_family = "wasm") {
                                 "音频只发送到本机 MuScriptor 后台（127.0.0.1:8222），不会发送到外网。请先启动 scripts/start-muscriptor.ps1 并完成模型授权。"
                             } else {
-                                "音频只发送到本机 MuScriptor 后台（127.0.0.1:8222）。Windows 版不内置模型；请先启动 scripts/start-muscriptor.ps1 并完成模型授权。"
+                                "音频只发送到本机 MuScriptor 后台。首次使用需按 backend/README.md 完成 Python 环境、模型许可与 HF_TOKEN；之后点击「开始转换」会自动在后台启动 MuScriptor。"
                             },
                         ),
                 ),
@@ -269,7 +271,115 @@ impl AppView {
                         .text_size(px(11.))
                         .text_color(col(MUTED))
                         .text_align(TextAlign::Center)
-                        .child("确认后点击「开始转换」，MuScriptor 会在本机识别乐器与音符并生成 MIDI 音轨。请确保 MuScriptor 后台已启动。"),
+                        .child("确认后点击「开始转换」，MuScriptor 会在本机识别乐器与音符并生成 MIDI 音轨；需要时会自动启动后台。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .mt(px(2.))
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(68.))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(col(MUTED))
+                                        .child("运行设备"),
+                                )
+                                .child(
+                                    ToggleGroup::new("ai-device-toggle")
+                                        .w(px(208.))
+                                        .with_size(Size::Medium)
+                                        .outline()
+                                        .segmented()
+                                        .single()
+                                        .child(
+                                            Toggle::new("ai-device-cpu")
+                                                .label("CPU")
+                                                .flex_1()
+                                                .checked(self.config.ai_device == AiDevice::Cpu),
+                                        )
+                                        .child(
+                                            Toggle::new("ai-device-gpu")
+                                                .label("GPU")
+                                                .flex_1()
+                                                .checked(self.config.ai_device == AiDevice::Gpu),
+                                        )
+                                        .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
+                                            if next.first().copied().unwrap_or(false) {
+                                                this.set_ai_device(AiDevice::Cpu, cx);
+                                            } else if next.get(1).copied().unwrap_or(false) {
+                                                this.set_ai_device(AiDevice::Gpu, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(68.))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(col(MUTED))
+                                        .child("模型大小"),
+                                )
+                                .child(
+                                    ToggleGroup::new("ai-model-toggle")
+                                        .w(px(312.))
+                                        .with_size(Size::Medium)
+                                        .outline()
+                                        .segmented()
+                                        .single()
+                                        .child(
+                                            Toggle::new("ai-model-small")
+                                                .label("small")
+                                                .flex_1()
+                                                .checked(self.config.ai_model == AiModelSize::Small),
+                                        )
+                                        .child(
+                                            Toggle::new("ai-model-medium")
+                                                .label("medium")
+                                                .flex_1()
+                                                .checked(self.config.ai_model == AiModelSize::Medium),
+                                        )
+                                        .child(
+                                            Toggle::new("ai-model-large")
+                                                .label("large")
+                                                .flex_1()
+                                                .checked(self.config.ai_model == AiModelSize::Large),
+                                        )
+                                        .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
+                                            if next.first().copied().unwrap_or(false) {
+                                                this.set_ai_model_size(AiModelSize::Small, cx);
+                                            } else if next.get(1).copied().unwrap_or(false) {
+                                                this.set_ai_model_size(AiModelSize::Medium, cx);
+                                            } else if next.get(2).copied().unwrap_or(false) {
+                                                this.set_ai_model_size(AiModelSize::Large, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(620.))
+                                .text_size(px(10.5))
+                                .text_color(col(FAINT))
+                                .text_align(TextAlign::Center)
+                                .child("选择会保存到配置；切换设备或模型后，下次「开始转换」会自动重启 MuScriptor 后台。GPU 使用 CUDA 版 PyTorch 并以 float16 加载。"),
+                        ),
                 )
                 .child(
                     div()

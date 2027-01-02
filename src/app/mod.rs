@@ -22,7 +22,7 @@ use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue, ValueMa
 use gpui_kit::component::{IconName, StyledExt as _};
 use gpui_kit::*;
 
-use crate::core::config::{AppConfig, ConfigStore, PlayMode, Playlist};
+use crate::core::config::{AiDevice, AiModelSize, AppConfig, ConfigStore, PlayMode, Playlist};
 use crate::core::engine::{Engine, EngineSnapshot, EngineStatus};
 use crate::core::hotkey::GlobalHotkey;
 use crate::core::keymap::{
@@ -1662,6 +1662,22 @@ impl AppView {
         }
     }
 
+    fn set_ai_device(&mut self, device: AiDevice, cx: &mut Context<Self>) {
+        if self.config.ai_device != device {
+            self.config.ai_device = device;
+            self.save_config_quiet(cx);
+            cx.notify();
+        }
+    }
+
+    fn set_ai_model_size(&mut self, model: AiModelSize, cx: &mut Context<Self>) {
+        if self.config.ai_model != model {
+            self.config.ai_model = model;
+            self.save_config_quiet(cx);
+            cx.notify();
+        }
+    }
+
     fn ai_step_back(&mut self, cx: &mut Context<Self>) {
         match self.ai_transcription.clone() {
             AiTranscriptionState::Idle => {}
@@ -1819,16 +1835,18 @@ impl AppView {
         let midi_name = format!("{stem} (AI).mid");
         let (sender, receiver) = mpsc::channel();
         self.ai_native_rx = Some(receiver);
+        let model = self.config.ai_model;
+        let device = self.config.ai_device;
         self.ai_transcription = AiTranscriptionState::Working {
             source_name: source_name.clone(),
-            stage: "正在解码音频…".to_string(),
+            stage: "正在准备 MuScriptor 后台…".to_string(),
             progress: 0.0,
         };
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new()
             .name("go-midi-ai".to_string())
             .spawn(move || {
-                ai_native::transcribe_file(&worker_path, midi_name, sender);
+                ai_native::transcribe_file(&worker_path, midi_name, sender, model, device);
             });
         if let Err(error) = spawned {
             self.ai_native_rx = None;

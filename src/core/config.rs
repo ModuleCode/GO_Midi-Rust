@@ -118,6 +118,64 @@ impl Playlist {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiDevice {
+    #[default]
+    Cpu,
+    Gpu,
+}
+
+impl AiDevice {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+
+    pub fn cli(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "cuda",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "cpu" => Some(Self::Cpu),
+            "gpu" | "cuda" => Some(Self::Gpu),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiModelSize {
+    Small,
+    Medium,
+    #[default]
+    Large,
+}
+
+impl AiModelSize {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "small" => Some(Self::Small),
+            "medium" => Some(Self::Medium),
+            "large" => Some(Self::Large),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -138,6 +196,9 @@ pub struct AppConfig {
     pub keymap_name: String,
     pub window_width: f32,
     pub window_height: f32,
+    /// MuScriptor 推理设备与模型大小，供「开始转换」步骤的 Toggle 选择使用。
+    pub ai_device: AiDevice,
+    pub ai_model: AiModelSize,
 }
 
 impl Default for AppConfig {
@@ -158,6 +219,8 @@ impl Default for AppConfig {
             keymap_name: builtin_name(KEYMAP_FF14_ID).into(),
             window_width: 1080.0,
             window_height: 660.0,
+            ai_device: AiDevice::Cpu,
+            ai_model: AiModelSize::Large,
         }
     }
 }
@@ -384,6 +447,12 @@ fn parse_config(text: &str) -> Result<AppConfig> {
     if let Some(value) = doc.get(G, "WindowHeight").and_then(|s| s.parse::<f32>().ok()) {
         config.window_height = value;
     }
+    if let Some(device) = doc.get(G, "AIDevice").and_then(AiDevice::parse) {
+        config.ai_device = device;
+    }
+    if let Some(model) = doc.get(G, "AIModel").and_then(AiModelSize::parse) {
+        config.ai_model = model;
+    }
     // v4 起默认显示 4 个通道并使用对应的紧凑窗口高度。旧配置里保存的窗口尺寸只来自
     // 旧默认值，升级时迁移为新的 1080×660；其余用户配置保持不动。
     let saved_version = doc
@@ -498,6 +567,8 @@ pub fn serialize_config(config: &AppConfig) -> String {
     out.push_str(&format!("CurrentPlaylist={}\n", config.current_playlist));
     out.push_str(&format!("WindowWidth={}\n", config.window_width));
     out.push_str(&format!("WindowHeight={}\n", config.window_height));
+    out.push_str(&format!("AIDevice={}\n", config.ai_device.key()));
+    out.push_str(&format!("AIModel={}\n", config.ai_model.key()));
     if let Some(last_file) = &config.last_file {
         out.push_str(&format!("LastFile={last_file}\n"));
     }
@@ -560,6 +631,8 @@ mod tests {
         assert_eq!(config.play_mode, PlayMode::Single);
         assert_eq!(config.current_playlist().unwrap().name, "默认列表");
         assert!(!config.decompose);
+        assert_eq!(config.ai_device, AiDevice::Cpu);
+        assert_eq!(config.ai_model, AiModelSize::Large);
     }
 
     #[test]
@@ -586,6 +659,8 @@ mod tests {
         config.last_file = Some(r"D:\音乐\测试 曲目.mid".into());
         config.keymap_source = "keymaps/my 自定义.txt".into();
         config.keymap_name = "我的映射".into();
+        config.ai_device = AiDevice::Gpu;
+        config.ai_model = AiModelSize::Small;
         let text = serialize_config(&config);
         let mut parsed = parse_config(&text).unwrap();
         parsed.sanitize();

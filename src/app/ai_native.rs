@@ -27,8 +27,8 @@ use reqwest::blocking::multipart;
 use serde_json::Value;
 
 use super::NativeAiEvent;
+use crate::core::config::{AiDevice, AiModelSize};
 
-const DEFAULT_MODEL: &str = "large";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn report(sender: &Sender<NativeAiEvent>, stage: &str, progress: f32) {
@@ -40,6 +40,8 @@ fn report(sender: &Sender<NativeAiEvent>, stage: &str, progress: f32) {
 
 struct ManagedBackend {
     base: String,
+    model: AiModelSize,
+    device: AiDevice,
     child: Child,
 }
 
@@ -127,14 +129,6 @@ fn find_muscriptor_python() -> Option<PathBuf> {
     None
 }
 
-fn desired_model() -> String {
-    std::env::var("GO_MIDI_MUSCRIPTOR_MODEL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
-}
-
 fn choose_backend_port() -> Result<u16, String> {
     if let Ok(value) = std::env::var("GO_MIDI_MUSCRIPTOR_PORT") {
         if let Ok(port) = value.parse::<u16>() {
@@ -178,7 +172,11 @@ fn backend_healthy(client: &Client, base: &str) -> bool {
 /// Return the backend base URL, starting the vendored MuScriptor worker on
 /// demand. The worker stays alive for this app process and the Python side
 /// exits through its parent-pid watchdog when the desktop app closes.
-fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
+fn ensure_backend(
+    sender: &Sender<NativeAiEvent>,
+    model: AiModelSize,
+    device: AiDevice,
+) -> Result<String, String> {
     if let Some(base) = configured_backend_url() {
         return Ok(base);
     }
@@ -194,9 +192,17 @@ fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(active) = slot.as_mut() {
         let still_running = active.child.try_wait().ok().flatten().is_none();
-        if still_running && backend_healthy(&health, &active.base) {
+        if still_running
+            && active.model == model
+            && active.device == device
+            && backend_healthy(&health, &active.base)
+        {
             return Ok(active.base.clone());
         }
+        let _ = active.child.kill();
+        let _ = active.child.wait();
+    }
+    if slot.is_some() {
         *slot = None;
     }
 
@@ -206,13 +212,16 @@ fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
     let python = find_muscriptor_python().ok_or_else(|| {
         "找不到 MuScriptor 的 Python 环境（.venv-muscriptor）。请在仓库根目录运行 scripts\\start-muscriptor.ps1 完成首次安装。".to_string()
     })?;
-    let model = desired_model();
     let port = choose_backend_port()?;
     let base = format!("http://127.0.0.1:{port}");
     let log_path = backend_log_path();
     report(
         sender,
-        &format!("正在启动 MuScriptor {model} 本机后台并加载模型…"),
+        &format!(
+            "正在启动 MuScriptor {}（{}）本机后台并加载模型…",
+            model.key(),
+            device.key().to_ascii_uppercase()
+        ),
         0.01,
     );
 
@@ -223,7 +232,9 @@ fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
         .map_err(|error| format!("无法创建 MuScriptor 后台日志（{}）：{error}", log_path.display()))?;
     let _ = writeln!(
         log,
-        "\n--- GO_MIDI! starts MuScriptor {model} backend on {base} at unix-ms {} ---",
+        "\n--- GO_MIDI! starts MuScriptor {} ({}) backend on {base} at unix-ms {} ---",
+        model.key(),
+        device.key(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|time| time.as_millis())
@@ -240,28 +251,30 @@ fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
         .arg("--port")
         .arg(port.to_string())
         .arg("--model")
-        .arg(&model)
+        .arg(model.key())
+        .arg("--device")
+        .arg(device.cli())
         .arg("--parent-pid")
         .arg(std::process::id().to_string())
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr));
-    if let Ok(device) = std::env::var("GO_MIDI_MUSCRIPTOR_DEVICE") {
-        if !device.trim().is_empty() {
-            command.arg("--device").arg(device.trim());
-        }
-    }
     if let Ok(dtype) = std::env::var("GO_MIDI_MUSCRIPTOR_DTYPE") {
         if !dtype.trim().is_empty() {
             command.arg("--dtype").arg(dtype.trim());
         }
+    } else if device == AiDevice::Gpu {
+        // A 4 GB GTX 1650 cannot hold the large model in fp32; fp16 is the
+        // practical default for GPU selections and is also faster.
+        command.arg("--dtype").arg("float16");
     }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|error| {
         format!(
-            "无法启动 MuScriptor {model} 后台（{}）：{error}",
+            "无法启动 MuScriptor {} 后台（{}）：{error}",
+            model.key(),
             python.display()
         )
     })?;
@@ -280,12 +293,15 @@ fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
             let tail = backend_log_tail(&log_path);
             return Err(format!(
                 "MuScriptor {model} 后台启动失败（{status}）。后台日志（{}）：{tail}",
-                log_path.display()
+                log_path.display(),
+                model = model.key()
             ));
         }
         if backend_healthy(&health, &base) {
             *slot = Some(ManagedBackend {
                 base: base.clone(),
+                model,
+                device,
                 child,
             });
             return Ok(base);
@@ -297,7 +313,8 @@ fn ensure_backend(sender: &Sender<NativeAiEvent>) -> Result<String, String> {
             return Err(format!(
                 "MuScriptor {model} 后台在 {} 秒内未就绪。后台日志（{}）：{tail}",
                 timeout.as_secs(),
-                log_path.display()
+                log_path.display(),
+                model = model.key()
             ));
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -395,8 +412,14 @@ fn handle_sse_payload(
 }
 
 /// Upload one audio file to the local MuScriptor backend and report progress.
-pub(crate) fn transcribe_file(path: &Path, midi_name: String, sender: Sender<NativeAiEvent>) {
-    if let Err(message) = run(path, &midi_name, &sender) {
+pub(crate) fn transcribe_file(
+    path: &Path,
+    midi_name: String,
+    sender: Sender<NativeAiEvent>,
+    model: AiModelSize,
+    device: AiDevice,
+) {
+    if let Err(message) = run(path, &midi_name, &sender, model, device) {
         let _ = sender.send(NativeAiEvent::Failed { message });
     }
 }
@@ -405,8 +428,10 @@ fn run(
     path: &Path,
     midi_name: &str,
     sender: &Sender<NativeAiEvent>,
+    model: AiModelSize,
+    device: AiDevice,
 ) -> Result<(), String> {
-    let base = ensure_backend(sender)?;
+    let base = ensure_backend(sender, model, device)?;
     report(
         sender,
         "正在上传音频到本机 MuScriptor 后台…",

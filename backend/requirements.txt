@@ -1,4 +1,4 @@
 # The MuScriptor source is vendored under ../third_party/muscriptor (MIT).
 # Its model weights are gated on Hugging Face and released under CC BY-NC 4.0;
 # accept the model license and authenticate first.
--e ../third_party/muscriptor
+-e ./third_party/muscriptor

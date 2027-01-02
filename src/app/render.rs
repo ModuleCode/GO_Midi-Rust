@@ -886,7 +886,9 @@ impl AppView {
         } else {
             ("播放", IconName::Play)
         };
-        let (hotkey_text, hotkey_bg, hotkey_fg) = if self.hotkey_error.is_some() {
+        let (hotkey_text, hotkey_bg, hotkey_fg) = if cfg!(target_family = "wasm") {
+            ("F12 不可用", col(SURFACE_2), col(MUTED))
+        } else if self.hotkey_error.is_some() {
             ("F12 被占用", col(AMBER_DARK), col(AMBER))
         } else if self.hotkey_registered {
             ("F12 就绪", col(GREEN_DARK), col(GREEN))
@@ -1078,7 +1080,7 @@ impl AppView {
                 div()
                     .w(px(52.))
                     .text_size(px(11.5))
-                    .font_family("Consolas")
+                    .font_family(if cfg!(target_family = "wasm") { "JetBrains Mono" } else { "Consolas" })
                     .text_color(col(TEXT_SOFT))
                     .child(format_time(current)),
             )
@@ -1112,7 +1114,7 @@ impl AppView {
                     .w(px(52.))
                     .text_align(TextAlign::Right)
                     .text_size(px(11.5))
-                    .font_family("Consolas")
+                    .font_family(if cfg!(target_family = "wasm") { "JetBrains Mono" } else { "Consolas" })
                     .text_color(col(MUTED))
                     .child(format_time(duration)),
             )
@@ -1369,7 +1371,7 @@ impl AppView {
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .font_family("Consolas")
+                            .font_family(if cfg!(target_family = "wasm") { "JetBrains Mono" } else { "Consolas" })
                             .text_color(col(TEXT_SOFT))
                             .child(format!("{} ↔ {}", self.config.pitch_min, self.config.pitch_max)),
                     )

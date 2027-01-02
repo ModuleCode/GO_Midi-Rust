@@ -1,14 +1,25 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(target_family = "wasm"), windows_subsystem = "windows")]
 
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+#[cfg(not(target_family = "wasm"))]
 mod app;
+#[cfg(not(target_family = "wasm"))]
 mod core;
+#[cfg(not(target_family = "wasm"))]
 mod theme;
 
+#[cfg(not(target_family = "wasm"))]
 use app::AppView;
+#[cfg(not(target_family = "wasm"))]
 use core::config::ConfigStore;
+#[cfg(not(target_family = "wasm"))]
 use gpui_kit::*;
+#[cfg(not(target_family = "wasm"))]
 use theme::apply_theme;
 
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     // 发布版启动时自动请求管理员权限（游戏以管理员运行时 SendInput 需要同级权限）。
     // 设置 GO_MIDI_NO_ELEVATE=1 可跳过，方便开发调试或在状态栏手动提权。

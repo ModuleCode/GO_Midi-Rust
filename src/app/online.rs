@@ -5,11 +5,15 @@
 //! 用户仍可在浏览器中访问 www.midishow.com 查看原始曲目页面。
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
+#[cfg(not(target_family = "wasm"))]
 use reqwest::blocking::Client;
+#[cfg(not(target_family = "wasm"))]
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 use serde::{Deserialize, Deserializer};
+#[cfg(not(target_family = "wasm"))]
 use serde_json::Value;
 
 pub(crate) const API_BASE: &str = "https://midishow.tdgzs.top";
@@ -80,6 +84,7 @@ pub(crate) struct DownloadOutcome {
     pub(crate) result: Result<PathBuf, String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn client() -> Result<Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -95,10 +100,12 @@ fn client() -> Result<Client, String> {
         .map_err(|error| format!("无法初始化网络连接：{error}"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn network_error(context: &str, error: reqwest::Error) -> String {
     format!("{context}：{}", short_error(error.to_string()))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn short_error(mut message: String) -> String {
     message = message.replace('\n', " ").replace('\r', " ");
     let message = message.trim();
@@ -109,6 +116,7 @@ fn short_error(mut message: String) -> String {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn api_error(status: u16, body: &str) -> String {
     let message = serde_json::from_str::<Value>(body)
         .ok()
@@ -124,6 +132,7 @@ fn api_error(status: u16, body: &str) -> String {
     format!("HTTP {status}：{message}")
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn search(query: &str, page: usize) -> Result<Vec<OnlineMidi>, String> {
     let client = client()?;
     let response = client
@@ -160,6 +169,7 @@ pub(crate) fn search(query: &str, page: usize) -> Result<Vec<OnlineMidi>, String
     Ok(items.into_iter().filter(|item| !item.id.is_empty()).collect())
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn download(item: &OnlineMidi, download_dir: &Path) -> Result<PathBuf, String> {
     let client = client()?;
     let response = client
@@ -211,6 +221,16 @@ pub(crate) fn download(item: &OnlineMidi, download_dir: &Path) -> Result<PathBuf
     let path = download_dir.join(safe_file_name(&item.title, &item.id));
     std::fs::write(&path, &bytes).map_err(|error| format!("无法保存下载的 MIDI 文件：{error}"))?;
     Ok(path)
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn search(_query: &str, _page: usize) -> Result<Vec<OnlineMidi>, String> {
+    Err("Web 版暂不支持在线搜索".to_string())
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn download(_item: &OnlineMidi, _download_dir: &Path) -> Result<PathBuf, String> {
+    Err("Web 版暂不支持在线下载".to_string())
 }
 
 /// 判断在线搜索结果是否已经出现在任意播放列表中：

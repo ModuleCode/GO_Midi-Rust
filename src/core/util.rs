@@ -70,8 +70,8 @@ pub fn format_time_ms(seconds: f64) -> String {
 
 /// 当前 Unix 时间（毫秒）。系统时钟被手动校准时 NTP 模块会接管这一来源。
 pub fn unix_now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
 }

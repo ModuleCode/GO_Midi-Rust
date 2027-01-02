@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use super::audition::MidiOutput;
 use super::keymap::KeyMap;
@@ -185,11 +186,19 @@ impl Engine {
             cv: Condvar::new(),
             worker: Mutex::new(None),
         });
-        let worker_shared = shared.clone();
-        let handle = thread::Builder::new()
-            .name("go-midi-playback".into())
-            .spawn(move || worker_main(worker_shared))
-            .ok();
+        #[cfg(not(target_family = "wasm"))]
+        let handle: Option<JoinHandle<()>> = {
+            let worker_shared = shared.clone();
+            thread::Builder::new()
+                .name("go-midi-playback".into())
+                .spawn(move || worker_main(worker_shared))
+                .ok()
+        };
+        // The single-threaded browser build has no OS worker thread here.
+        // Its engine state is still usable by the shared view, but Windows
+        // timed playback/input injection is intentionally unavailable.
+        #[cfg(target_family = "wasm")]
+        let handle: Option<JoinHandle<()>> = None;
         *shared.worker.lock().unwrap_or_else(|lock| lock.into_inner()) = handle;
         Arc::new(Self { shared })
     }

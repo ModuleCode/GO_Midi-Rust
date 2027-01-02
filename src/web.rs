@@ -1,0 +1,101 @@
+//! Browser entry point for the GPUI Kit single-threaded WebAssembly build.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+use gpui_kit::{prelude::*, *};
+use wasm_bindgen::prelude::*;
+
+use crate::app::AppView;
+use crate::core::config::ConfigStore;
+use crate::theme::apply_theme;
+
+thread_local! {
+    static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
+}
+
+// GPUI Kit's default Web `Assets` fetches SVGs asynchronously with reqwest.
+// Embed the component defaults and every icon used by this app instead, so
+// no icon request can fail or arrive after the first frame. Update this list
+// when adding a new `IconName::...` variant to the application.
+gpui_kit::assets::icon_assets!(
+    WebAssets,
+    [
+        ALargeSmall, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Asterisk, Ban, Battery,
+        BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, BatteryWarning, Bell, BookOpen,
+        Bot, Building2, Calendar, CaseSensitive, ChartPie, Check, ChevronDown, ChevronLeft,
+        ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleUser, CircleX,
+        Close, Copy, Cpu, Dash, Delete, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff,
+        File, FileText, Folder, FolderClosed, FolderOpen, Frame, GalleryVerticalEnd, Gauge, Github,
+        Globe, HardDrive, Heart, HeartOff, Inbox, Info, Inspector, LayoutDashboard, Loader,
+        LoaderCircle, Map, Maximize, MemoryStick, Menu, Mic, Minimize, Minus, Moon, Music, Music2,
+        Network, Palette, PanelBottom, PanelBottomOpen, PanelLeft, PanelLeftClose, PanelLeftOpen,
+        PanelRight, PanelRightClose, PanelRightOpen, Pause, Play, Plus, Redo, Redo2, RefreshCw,
+        Regex, Replace, ResizeCorner, RotateCw, Search, Settings, Settings2, SlidersHorizontal,
+        SortAscending, SortDescending, Square, SquareTerminal, Star, StarFill, StarOff, Sun,
+        ThumbsDown, ThumbsUp, Trash, TriangleAlert, Undo, Undo2, User, WholeWord, WindowClose,
+        WindowMaximize, WindowMinimize, WindowRestore,
+    ]
+);
+
+fn web_application() -> Application {
+    let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        WebBackendPreference::Auto,
+        CanvasFontFallback::EmojiAndCjk,
+    ));
+    let http_client = Arc::new(platform.fetch_http_client());
+    Application::with_platform(platform).with_http_client(http_client)
+}
+
+/// Starts the single-page application. The generated wasm-bindgen glue calls
+/// this after awaiting `init()`; keep its handle alive for the page lifetime.
+#[wasm_bindgen]
+pub fn run() {
+    gpui_kit::platform::web_init();
+
+    let app = web_application().with_assets(WebAssets);
+
+    let handle = app.run_embedded(|cx| {
+        let fonts = vec![
+            Cow::Borrowed(include_bytes!("../web/fonts/Inter-Regular.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../web/fonts/JetBrainsMono-Regular.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../web/fonts/NotoSansSC-Regular.source.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../web/fonts/IBMPlexSans-Regular.ttf").as_slice()),
+        ];
+        cx.text_system().add_fonts(fonts).expect("load Web fonts");
+
+        gpui_kit::init(cx);
+        apply_theme(cx);
+
+        let store = ConfigStore::discover();
+        // The browser has no usable desktop config directory on first run.
+        // Start from the built-in (FF14) keymap and an empty playlist instead
+        // of reporting a filesystem error in the status bar.
+        let mut config = crate::core::config::AppConfig::default();
+        config.sanitize();
+
+        let opening = open_window(WindowOptions::default(), cx, move |window, cx| {
+            window.set_window_title("GO_MIDI! · Rust Studio");
+            cx.new(|cx| {
+                AppView::new(
+                    window,
+                    cx,
+                    store.clone(),
+                    config.clone(),
+                    None,
+                )
+            })
+        });
+        cx.spawn(async move |_| {
+            let _ = opening.await?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+    APPLICATION.with(|application| *application.borrow_mut() = Some(handle));
+}

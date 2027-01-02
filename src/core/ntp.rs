@@ -5,7 +5,8 @@
 
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use super::util::unix_now_ms;
 
@@ -95,6 +96,14 @@ impl NtpClock {
 
     /// 在后台线程执行一次同步。重复点击是安全的：已有同步在跑时直接返回。
     pub fn sync_in_background(&'static self) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.inner
+                .lock()
+                .unwrap_or_else(|lock| lock.into_inner())
+                .last_error = Some("Web 版暂不支持 NTP 网络校时".to_string());
+            return;
+        }
         {
             let mut inner = self.inner.lock().unwrap_or_else(|lock| lock.into_inner());
             if inner.syncing {
@@ -128,6 +137,10 @@ impl NtpClock {
 
     /// 启动自动同步：启动即尝试，此后每 10 分钟校准一次。
     pub fn start_auto_sync(&'static self) {
+        #[cfg(target_family = "wasm")]
+        {
+            return;
+        }
         static STARTED: OnceLock<()> = OnceLock::new();
         if STARTED.set(()).is_err() {
             return;

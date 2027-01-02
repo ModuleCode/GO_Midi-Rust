@@ -247,6 +247,30 @@ python scripts/generate_samples.py
 - `samples/星河练习曲.mid`：Format 1，5 个音轨，96→104 BPM，含旋律/和弦/贝斯/打击乐。
 - `samples/晨光即兴曲.mid`：Format 0，单轨，112→120 BPM。
 
+## Web 版（WebAssembly 界面预览）
+
+Web 版使用同一套 GPUI Kit 组件、布局和主题，渲染在浏览器 `<canvas>` 上。产物位于仓库上级目录的 `dist/web/`。
+
+在仓库的上一级目录执行：
+
+```powershell
+python -m http.server 4173 --bind 127.0.0.1 --protocol HTTP/1.1 --directory dist/web
+```
+
+然后打开 <http://127.0.0.1:4173/>。`--protocol HTTP/1.1` 不能省略；Windows 上 Python 3.12 默认的 HTTP/1.0 模式实测会在约 12 MB 处重置 WASM 下载。
+
+重新构建：
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.132 --locked
+powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
+```
+
+Web 版目前是**界面预览**：共享视图、主题与基础交互正常，已用 Edge 159 的 headless WebGL2（SwiftShader）验证 1622×1036 渲染、通道开合和「暂不支持导入本地 MIDI 文件」提示。Windows 输入注入、全局 F12、本地文件对话框、试听、NTP、在线搜索/下载与后台播放线程尚未在浏览器实现，对应操作为安全占位；设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](web/README.md)，截图见 [`docs/preview-web.png`](docs/preview-web.png)。
+
+![GO_MIDI! WebAssembly 版](docs/preview-web.png)
+
 ## 项目结构
 
 ```text
@@ -255,11 +279,15 @@ GO_Midi-Rust/（仓库根目录）
 ├── build.rs                   编译时嵌入图标资源
 ├── app.ico / app.rc           多尺寸应用图标与资源脚本
 ├── assets/                    图标预览资源
+├── web/                       index.html、main.js、OFL 字体与 Web 说明
 ├── samples/                   原创示例 MIDI
+├── scripts/build-web.ps1      wasm32-unknown-unknown + wasm-bindgen 构建脚本
 ├── scripts/generate_samples.py
 ├── docs/                      界面截图
 ├── src/
 │   ├── main.rs                应用入口、窗口与自动提权
+│   ├── lib.rs                 库入口（桌面与 WASM 的共享模块）
+│   ├── web.rs                 wasm-bindgen 启动、内嵌字体与 WebAssets
 │   ├── theme.rs               色板、字体、8px 圆角控件 / 14px 卡片
 │   ├── app/
 │   │   ├── mod.rs             应用状态与交互逻辑（播放列表、通道、定时、AB…）
@@ -267,12 +295,15 @@ GO_Midi-Rust/（仓库根目录）
 │   │   └── render.rs          单页 GPUI Kit 界面（不依赖页面切换）
 │   └── core/
 │       ├── audition.rs        Windows MIDI 合成器试听输出
+│       ├── audition_web.rs    Web 试听安全占位
 │       ├── midi.rs            MIDI 解析与 TempoMap
 │       ├── keymap.rs          键位解析 / 保存、FF14 与燕云预设
 │       ├── planner.rs         多通道事件规划、智能八度、冲突消解、和弦分解
 │       ├── engine.rs          播放线程、暂停/继续/AB/定时/完成序列
 │       ├── platform.rs        Win32 窗口枚举、SendInput / PostMessage
+│       ├── platform_web.rs    Web 窗口 / 键盘安全占位
 │       ├── hotkey.rs          全局 F12（RegisterHotKey）
+│       ├── hotkey_web.rs      Web 全局热键安全占位
 │       ├── ntp.rs             SNTP 客户端与加权聚合
 │       ├── config.rs          INI 配置、播放列表
 │       └── util.rs            编码识别、时间格式化
@@ -554,6 +585,19 @@ GO_Midi-Rust/（仓库根目录）
 ![通道 Toggle 文字前的滑块图标](docs/preview-channel-toggle.png)
 
 ![展开后显示收起通道](docs/preview-channel-toggle-on.png)
+
+### 2027-01-02：新增 WebAssembly（Web）界面预览
+
+- 抽出库入口 [`src/lib.rs`](src/lib.rs)，新增 [`src/web.rs`](src/web.rs)：使用 GPUI Kit `WebPlatform` 的单线程 WASM 路径，以 `wasm-bindgen` 的 `run()` 启动共享 `AppView`；加载内嵌的 Inter、JetBrains Mono、Noto Sans SC 与 IBM Plex Sans 字体，并应用与桌面版相同的主题。`Cargo.toml` 增加 `cdylib`/`rlib` 库目标和 `wasm32` 依赖，桌面专属依赖与 `windows_subsystem` 按目标平台门控；`build.rs` 只在 Windows 目标写入图标资源。
+- 为不可用能力增加 `*_web.rs` 安全占位与 `#[cfg(target_family = "wasm")]` 分支：Windows 窗口枚举 / 按键注入、全局 F12、MIDI 合成器试听、NTP 与在线搜索 / 下载不执行；本地 MIDI / 键位文件对话框和导入、导出给出明确的「Web 版暂不支持…」提示。Web 端状态显示「F12 不可用」，不伪报占用。后台播放线程未启动，界面暂时只做预览。
+- 新增 `scripts/build-web.ps1`：以 `wasm32-unknown-unknown`（8 MB 栈）构建、调用 `wasm-bindgen 0.2.132` 生成 ES 模块，并组装 `dist/web/`；应用使用的 SVG 图标通过 `gpui_kit_assets::icon_assets!` 编译期内嵌，不依赖运行时图标请求或 CDN。新增 `web/index.html`、`web/main.js`、OFL 字体与 `web/README.md` 说明。
+- 验证：Edge 159（headless、SwiftShader WebGL2）在 1622×1036 视口下加载成功，无 WASM panic；点击底部 Toggle 后按钮变为「收起通道」并显示「通道1」，点击「导入文件」后底部提示「Web 版暂不支持导入本地 MIDI 文件」。Windows `cargo test` 仍为 39 项通过。注意 Python 3.12 自带 `http.server` 需加 `--protocol HTTP/1.1`，推荐命令见上文「Web 版」。
+
+![WebAssembly 版初始界面](docs/preview-web.png)
+
+![WebAssembly 版通道展开](docs/preview-web-channels.png)
+
+![WebAssembly 版不支持本地导入提示](docs/preview-web-unsupported.png)
 
 ## 测试与验证
 

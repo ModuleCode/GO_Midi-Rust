@@ -44,8 +44,16 @@ pub fn col(hex: u32) -> Hsla {
 pub fn apply_theme(cx: &mut App) {
     Theme::change(ThemeMode::Light, None, cx);
     Theme::update(cx, |theme| {
-        theme.font_family = "Microsoft YaHei UI".into();
-        theme.mono_font_family = "Consolas".into();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            theme.font_family = "Microsoft YaHei UI".into();
+            theme.mono_font_family = "Consolas".into();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            theme.font_family = "Noto Sans SC Thin".into();
+            theme.mono_font_family = "JetBrains Mono".into();
+        }
         theme.font_size = px(14.);
         theme.mono_font_size = px(13.);
         // 全界面统一形状语言：控件 / 标签为 8px 圆角矩形，卡片为 14px。

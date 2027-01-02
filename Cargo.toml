@@ -7,13 +7,16 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1.0"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
 encoding_rs = "0.8"
-gpui-kit = "1.2.0"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rfd = "0.15"
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+web-time = "1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rfd = "0.15"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -28,6 +31,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
 ] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
 
 [build-dependencies]
 embed-resource = "3.0"
@@ -47,3 +53,8 @@ panic = "abort"
 [[bin]]
 name = "GO_MIDI-Rust"
 path = "src/main.rs"
+
+[lib]
+name = "go_midi_rust"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]

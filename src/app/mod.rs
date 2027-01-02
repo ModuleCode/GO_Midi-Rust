@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use chrono::{Local, LocalResult, NaiveDate, NaiveTime, TimeZone};
 use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
@@ -1478,6 +1479,16 @@ impl AppView {
     }
 
     fn begin_online_search(&mut self, query: String, page: usize, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.online_query = query;
+            self.online_page = page;
+            self.online_results.clear();
+            self.online_searching = false;
+            self.online_error = Some("Web 版暂不支持在线搜索".to_string());
+            cx.notify();
+            return;
+        }
         self.online_request_seq = self.online_request_seq.wrapping_add(1);
         let request_id = self.online_request_seq;
         self.online_searching = true;
@@ -1506,6 +1517,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if self.online_downloading_id.is_some() {
+            return;
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (item, playlist_index);
+            self.toast(ToastKind::Warning, "Web 版暂不支持在线下载", cx);
             return;
         }
         let Some(playlist_name) = self
@@ -1962,6 +1979,13 @@ impl AppView {
     }
 
     pub fn import_midi_files(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.toast(ToastKind::Warning, "Web 版暂不支持导入本地 MIDI 文件", cx);
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
         // 必须使用异步文件对话框：同步的 IFileOpenDialog 会在 GPUI 的更新回调中启动嵌套
         // 消息循环，定时器再次借用 App 时会触发 RefCell already borrowed 并使程序退出。
         cx.spawn(async move |this, cx| {
@@ -1978,6 +2002,7 @@ impl AppView {
             let _ = this.update(cx, |this, cx| this.import_midi_paths(paths, cx));
         })
         .detach();
+        }
     }
 
     fn import_midi_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -2014,6 +2039,13 @@ impl AppView {
     }
 
     pub fn export_keymap(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.toast(ToastKind::Warning, "Web 版暂不支持导出键位文件", cx);
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
                 .set_title("导出键位映射")
@@ -2033,9 +2065,18 @@ impl AppView {
             });
         })
         .detach();
+        }
     }
 
     pub fn import_keymap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = window;
+            self.toast(ToastKind::Warning, "Web 版暂不支持导入键位文件", cx);
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
         cx.spawn_in(window, async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
                 .set_title("导入键位映射 (.txt)")
@@ -2049,6 +2090,7 @@ impl AppView {
             });
         })
         .detach();
+        }
     }
 
     fn import_keymap_path(&mut self, source: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

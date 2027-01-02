@@ -362,8 +362,8 @@ pub(crate) async fn web_download(item: &OnlineMidi) -> Result<(String, Vec<u8>),
 }
 
 /// 判断在线搜索结果是否已经出现在任意播放列表中：
-/// 1. 优先匹配本应用下载时附加的 ` [MidiShow ID]` 后缀；
-/// 2. 其次比较去扩展名、去标点空白后的标题，兼容手动导入的同名文件。
+/// 只匹配本应用下载时附加的 ` [MidiShow ID]` 后缀。AI 转录、手动导入或
+/// 其它来源的同名文件没有 MidiShow ID，不能当成某一条在线搜索结果的下载。
 pub(crate) fn playlist_has_item<'a>(
     mut files: impl Iterator<Item = &'a str>,
     item: &OnlineMidi,
@@ -378,50 +378,15 @@ pub(crate) fn playlist_has_item<'a>(
 }
 
 /// 判断一个文件名（不含扩展名）是否对应当前在线搜索结果。
-/// 带数字编号的文件只按 MidiShow ID 精确匹配；只有无编号的手动导入文件
-/// 才允许使用归一化标题作为回退。
+/// 必须带相同的 ` [MidiShow ID]` 后缀。标题相同不代表是同一首曲子：
+/// 同一标题下可能有不同作者、不同轨数的多个 MidiShow 曲目。
 pub(crate) fn playlist_file_matches(stem: &str, item: &OnlineMidi) -> bool {
-    let wanted = title_key(&item.title);
-    let id_suffix = if item.id.trim().is_empty() {
-        None
-    } else {
-        Some(format!(" [{}]", item.id.trim()).to_lowercase())
-    };
-    let stem_lower = stem.to_lowercase();
-    if let Some(suffix) = &id_suffix {
-        if stem_lower.ends_with(suffix) {
-            return true;
-        }
-    }
-    // 文件带数字编号但编号与当前结果不同，说明是另一首同名曲目；
-    // 此时不能回退到标题比较，否则会把不同 MidiShow 曲目误标为已下载。
-    if numeric_bracket_suffix(stem).is_some() {
+    let id = item.id.trim();
+    if id.is_empty() {
         return false;
     }
-    !wanted.is_empty() && title_key(stem) == wanted
-}
-
-fn title_key(title: &str) -> String {
-    let lower = title.trim().to_lowercase();
-    let trimmed = lower
-        .strip_suffix(".midi")
-        .or_else(|| lower.strip_suffix(".mid"))
-        .unwrap_or(&lower);
-    trimmed
-        .chars()
-        .filter(|character| character.is_alphanumeric())
-        .collect()
-}
-
-fn numeric_bracket_suffix(stem: &str) -> Option<&str> {
-    let stem = stem.trim_end();
-    let position = stem.rfind(" [")?;
-    let inner = stem[position + 2..].strip_suffix(']')?;
-    if !inner.is_empty() && inner.chars().all(|character| character.is_ascii_digit()) {
-        Some(inner)
-    } else {
-        None
-    }
+    let suffix = format!(" [{id}]").to_lowercase();
+    stem.trim_end().to_lowercase().ends_with(&suffix)
 }
 
 fn safe_file_name(title: &str, id: &str) -> String {
@@ -445,7 +410,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn downloaded_match_never_falls_back_to_title_for_different_ids() {
+    fn downloaded_match_requires_exact_midishow_id() {
         let files = [r"D:\Music\我的世界 [131478].mid"];
         let other_id = OnlineMidi {
             id: "159745".into(),
@@ -462,10 +427,25 @@ mod tests {
         };
         assert!(playlist_has_item(files.iter().copied(), &same_id));
 
-        // 手动导入且没有编号后缀的文件仍可按归一化标题匹配。
-        assert!(playlist_has_item(
-            ["D:/Music/我的世界.MID"].into_iter(),
+        // AI 转录、手动导入或无编号的同名文件不是 MidiShow 下载结果；
+        // 即使标题完全相同也不能把任一在线搜索结果标成已下载。
+        assert!(!playlist_has_item(
+            ["D:/Music/我的世界.mid", "D:/Music/海阔天空.mid"].into_iter(),
             &other_id
+        ));
+        let same_title_other_id = OnlineMidi {
+            id: "152110".into(),
+            title: "我的世界".into(),
+            ..Default::default()
+        };
+        assert!(!playlist_has_item(
+            [r"D:\Music\我的世界 [131478].mid"].into_iter(),
+            &same_title_other_id
+        ));
+        // 相同 ID 才匹配；文件名前缀可不同（用户可重命名曲名）。
+        assert!(playlist_has_item(
+            ["D:/Music/我的世界 翻唱版 [131478].mid"].into_iter(),
+            &same_id
         ));
     }
 }

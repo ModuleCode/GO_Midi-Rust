@@ -468,3 +468,9 @@
 - **杀整棵进程树**：新增 `terminate_backend_child`：Windows 优先执行隐藏的 `taskkill.exe /PID <pid> /T /F`，随后再 `child.kill()` + `wait()` 兜底；所有旧后台替换、启动超时清理均改用它。实测 `taskkill /T /F` 会同时终止小内存 venv 启动器和约 3.4GB 的真实 Python 子进程；此前手动 `Stop-Process` 启动器后真实 Python 仍残留，已被手工清理。
 - **行为变化**：转换完成后后台不再常驻，内存归还；下一次点「开始转换」会重新启动并加载模型（GPU large 预热约数秒，CPU 依机器而定）。Python parent-pid watchdog 仍作为桌面异常退出时的兜底。
 - **检查**：`cargo check --release --lib` / `cargo test --release --lib` **44 passed; 0 failed**；未做完整界面转录实测，未构建 Web 端。
+
+### 2027-01-03：联网搜索已下载标记改为精确 MidiShow ID
+
+- **原因**：`online::playlist_file_matches` 对不带数字编号的文件名回退到归一化标题匹配。AI 音频转 MIDI 生成的 `海阔天空.mid` 没有 MidiShow ID，于是同名的所有在线结果（不同作者、不同轨数、不同 ID）都被误判为已下载，按钮变成不可点的「✓ 已下载」，无法下载其它版本。
+- **修复**：删除标题回退与 `title_key` / `numeric_bracket_suffix`；现在只匹配文件名末尾的 ` [MidiShow ID]` 后缀（忽略大小写），标题相同但 ID 不同、以及 AI 生成 / 手动导入 / 其它来源的无 ID 同名文件均不再视为在线结果已下载。`find_online_item_location` 与搜索结果按钮都走这一判定，因此这些行会正常显示「下载」；已下载的精确 ID 行仍可点「已下载」跳转载入。
+- **测试**：更新 `downloaded_match_requires_exact_midishow_id`：同名不同 ID 不匹配、无编号的 AI / 手动同名文件不匹配、相同 ID 即使改了标题前缀仍匹配。`cargo test --release --lib` **44 passed; 0 failed**。未构建 Web 端，未做界面截图实测。

@@ -352,7 +352,6 @@ pub struct AppView {
     pub(crate) online_search_rx: Option<Receiver<SearchOutcome>>,
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
-    pub(crate) pitch_range_slider: Entity<SliderState>,
     pub(crate) speed_input: Entity<InputState>,
     pub(crate) speed_slider: Entity<SliderState>,
     pub(crate) progress_slider: Entity<SliderState>,
@@ -461,13 +460,6 @@ impl AppView {
                     .default_value(value.to_string())
             }));
         }
-        let pitch_range_slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(127.0)
-                .step(1.0)
-                .default_value((config.pitch_min as f32, config.pitch_max as f32))
-        });
         let speed_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.1)
@@ -599,28 +591,6 @@ impl AppView {
             |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.schedule_from_input(cx);
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &pitch_range_slider,
-            window,
-            |this, _, event: &SliderEvent, _, cx| {
-                let value = match event {
-                    SliderEvent::Change(value) | SliderEvent::Release(value) => *value,
-                };
-                let SliderValue::Range(start, end) = value else {
-                    return;
-                };
-                let min = start.round().clamp(0.0, 127.0) as u8;
-                let max = end.round().clamp(0.0, 127.0) as u8;
-                let (min, max) = if min <= max { (min, max) } else { (max, min) };
-                if min != this.config.pitch_min || max != this.config.pitch_max {
-                    this.config.pitch_min = min;
-                    this.config.pitch_max = max;
-                    this.engine.set_options(this.config.options());
-                    this.save_config_quiet(cx);
-                    cx.notify();
                 }
             },
         ));
@@ -914,7 +884,6 @@ impl AppView {
             online_downloading_id: None,
             online_download_rx: None,
             speed_input,
-            pitch_range_slider,
             speed_slider,
             progress_slider,
             ab_slider,
@@ -2159,21 +2128,12 @@ impl AppView {
             self.config.pitch_min = 48;
             self.config.pitch_max = 83;
         }
-        self.sync_pitch_slider(window, cx);
         self.engine.set_keymap(self.keymap.clone());
         self.engine.set_options(self.config.options());
         self.sync_binding_input(window, cx);
         self.save_config_quiet(cx);
         self.toast(ToastKind::Success, format!("已切换到「{name}」"), cx);
         cx.notify();
-    }
-
-    /// 键位预设会调整目标音域：把新的上下限写回范围 Slider。
-    fn sync_pitch_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = (self.config.pitch_min as f32, self.config.pitch_max as f32);
-        self.pitch_range_slider.update(cx, |state, cx| {
-            state.set_value(value, window, cx);
-        });
     }
 
     fn delete_custom_keymap(

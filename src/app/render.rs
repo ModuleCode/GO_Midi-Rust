@@ -1383,17 +1383,10 @@ impl AppView {
                     )
                     .child(
                         div()
-                            .w(px(50.))
-                            .text_align(TextAlign::Right)
                             .text_size(px(11.5))
                             .font_family("Consolas")
                             .text_color(col(TEXT_SOFT))
                             .child(format!("{} ↔ {}", self.config.pitch_min, self.config.pitch_max)),
-                    )
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .child(Slider::new(&self.pitch_range_slider).w_full()),
                     )
                     .child(Self::render_toolbar_separator())
                     .child(self.render_latency_control())

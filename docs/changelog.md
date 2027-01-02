@@ -312,3 +312,18 @@
 ![AI 生成 MIDI 后选择播放列表](preview-web-ai-menu.png)
 
 ![AI 生成的 MIDI 加入播放列表并播放](preview-web-ai-saved.png)
+
+### 2027-01-02：Windows 桌面版支持 AI 音乐转 MIDI
+
+- 桌面版「AI相关内容」接入原生转录：`AppView` 新增 `ai_native_rx` 与 `poll_ai_native`，点击「上传歌曲」使用异步 `rfd` 文件选择器（MP3 / WAV / OGG / FLAC / M4A / AAC / AIFF / CAF / MP4 / MOV / MKV / WebM），在 `go-midi-ai` 后台线程执行解码与识别，完成后沿用 Web 版的「MIDI 已生成，要放到哪个列表？」界面和播放列表下拉菜单。
+- 新增 `src/app/ai_native.rs`：`basic-pitch-cli` 的 symphonia / rubato 链路把音频解码并重采样为 22.05 kHz 单声道，`basic-pitch-rs 0.2.1` 的纯 Rust tract 后端加载内嵌 Spotify Basic Pitch 模型，不需要 Python 或联网。`ProgressBackend` 包装 `TractBackend`，每完成一个推理窗口回报真实进度；Windows 端最多使用 4 个线程。音频超过 10 分钟、空音频、未识别到音符时给出明确失败提示；生成的 MIDI 经 `finish_ai_transcription` 复用缓存、重名编号和播放列表菜单逻辑，路径为 `AI MIDI/<源文件名> (AI).mid`。
+- Windows 版文案改为「本机识别 / 内置 Spotify Basic Pitch 模型，可离线分析」；Web 版仍使用浏览器 Worker 和首次联网加载模型，文案与能力边界保持不变。`Cargo.toml` 仅为非 wasm 目标新增 `basic-pitch-rs` / `basic-pitch-cli` 依赖，不会给 Web 引入原生推理依赖；同一提交重建了 Web 包，WASM 23,584,947 字节，Edge 159 headless 重新加载通过。
+- **验证**（Windows 原生窗口，DPI-aware 实际点击，`GO_MIDI_NO_ELEVATE=1`、`GO_MIDI_DISABLE_INPUT=1`）：上传 4 秒合成旋律后捕获到「正在识别音符… 10%」进度页；随后显示 `ai-test-melody (AI).mid · 8 个音符 · 时长 00:04`。点击「选择播放列表」弹出「把 MIDI 放到哪个列表？」菜单，选择 `默认列表 · 0 首` 后当前列表显示 `AI MIDI · 00:04 · 8 音符 · 2 音轨`，状态栏提示已加入播放列表；点击播放后到达 `00:04 · 播放完成`。新增 `ai_native::tests::transcribes_melody_to_valid_midi`，全量 `cargo test` **40 passed**。桌面 Release 41,129,984 字节，构建耗时 11m 45s。
+
+![Windows 桌面版 AI 音乐转 MIDI 上传页](preview-desktop-ai-upload.png)
+
+![Windows 桌面版本机识别进度](preview-desktop-ai-progress.png)
+
+![Windows 桌面版生成 MIDI 后选择播放列表](preview-desktop-ai-menu.png)
+
+![Windows 桌面版中已载入 AI 生成的 MIDI](preview-desktop-ai-loaded.png)

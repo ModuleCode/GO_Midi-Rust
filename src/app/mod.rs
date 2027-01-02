@@ -2,6 +2,8 @@
 
 mod render;
 mod online;
+#[cfg(not(target_family = "wasm"))]
+mod ai_native;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -73,6 +75,12 @@ pub(crate) enum AiTranscriptionState {
         source_name: Option<String>,
         message: String,
     },
+}
+
+pub(crate) enum NativeAiEvent {
+    Progress { stage: String, progress: f32 },
+    Done { midi_name: String, bytes: Vec<u8> },
+    Failed { message: String },
 }
 
 /// 播放列表 Combobox 的选项：带文件夹图标、名称与曲目数量。
@@ -377,6 +385,7 @@ pub struct AppView {
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
     pub(crate) ai_transcription: AiTranscriptionState,
+    pub(crate) ai_native_rx: Option<Receiver<NativeAiEvent>>,
     pub(crate) speed_input: Entity<InputState>,
     pub(crate) speed_slider: Entity<SliderState>,
     pub(crate) progress_slider: Entity<SliderState>,
@@ -909,6 +918,7 @@ impl AppView {
             online_downloading_id: None,
             online_download_rx: None,
             ai_transcription: AiTranscriptionState::Idle,
+            ai_native_rx: None,
             speed_input,
             speed_slider,
             progress_slider,
@@ -1497,6 +1507,10 @@ impl AppView {
                 redraw = true;
             }
         }
+        #[cfg(not(target_family = "wasm"))]
+        if self.poll_ai_native(cx) {
+            redraw = true;
+        }
         if self.poll_online(cx) {
             redraw = true;
         }
@@ -1613,18 +1627,157 @@ impl AppView {
     }
 
     fn start_ai_song_upload(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.ai_transcription, AiTranscriptionState::Working { .. }) {
+            return;
+        }
         #[cfg(target_family = "wasm")]
         {
-            if matches!(self.ai_transcription, AiTranscriptionState::Working { .. }) {
-                return;
-            }
             crate::web::choose_ai_song();
             cx.notify();
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            self.toast(ToastKind::Info, "AI 音乐转 MIDI 目前仅在 Web 版可用", cx);
+            self.choose_native_ai_song(cx);
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn choose_native_ai_song(&mut self, cx: &mut Context<Self>) {
+        // Async file dialog: a blocking Windows file picker would run a nested message
+        // loop inside GPUI's update callback.
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("选择要识别的歌曲")
+                .add_filter(
+                    "音频文件",
+                    &[
+                        "mp3", "wav", "ogg", "flac", "m4a", "aac", "aiff", "aif", "caf",
+                        "mp4", "mov", "mkv", "webm",
+                    ],
+                )
+                .pick_file()
+                .await;
+            let Some(file) = picked else { return };
+            let path = file.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| {
+                this.begin_native_ai_transcription(path, cx)
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn begin_native_ai_transcription(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if matches!(self.ai_transcription, AiTranscriptionState::Working { .. }) {
+            return;
+        }
+        let Some(source_name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+        else {
+            self.toast(ToastKind::Error, "无法读取所选音频的文件名", cx);
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("AI 歌曲");
+        let midi_name = format!("{stem} (AI).mid");
+        let (sender, receiver) = mpsc::channel();
+        self.ai_native_rx = Some(receiver);
+        self.ai_transcription = AiTranscriptionState::Working {
+            source_name: source_name.clone(),
+            stage: "正在解码音频…".to_string(),
+            progress: 0.0,
+        };
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("go-midi-ai".to_string())
+            .spawn(move || {
+                ai_native::transcribe_file(&worker_path, midi_name, sender);
+            });
+        if let Err(error) = spawned {
+            self.ai_native_rx = None;
+            self.ai_transcription = AiTranscriptionState::Failed {
+                source_name: Some(source_name),
+                message: format!("无法启动 AI 识别线程：{error}"),
+            };
+        }
+        cx.notify();
+    }
+
+    fn finish_ai_transcription(
+        &mut self,
+        midi_name: String,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) {
+        let source_name = match &self.ai_transcription {
+            AiTranscriptionState::Working { source_name, .. } => source_name.clone(),
+            _ => "歌曲".to_string(),
+        };
+        match MidiFile::from_bytes(bytes, midi_name.clone()) {
+            Ok(midi) => {
+                let midi = Arc::new(midi);
+                let mut midi_path = format!("AI MIDI/{midi_name}");
+                if self.midi_cache.contains_key(&midi_path) {
+                    let stem = Path::new(&midi_name)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or("AI 歌曲");
+                    let extension = Path::new(&midi_name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or("mid");
+                    let mut counter = 2usize;
+                    loop {
+                        let candidate = format!("AI MIDI/{stem} ({counter}).{extension}");
+                        if !self.midi_cache.contains_key(&candidate) {
+                            midi_path = candidate;
+                            break;
+                        }
+                        counter += 1;
+                    }
+                }
+                let note_count = midi.total_notes;
+                let duration = midi.length;
+                self.midi_cache.insert(midi_path.clone(), midi);
+                self.ai_transcription = AiTranscriptionState::Ready {
+                    source_name,
+                    midi_name,
+                    midi_path,
+                    note_count,
+                    duration,
+                    added_to: None,
+                };
+                self.toast(
+                    ToastKind::Success,
+                    format!("MIDI 已生成 · {note_count} 个音符"),
+                    cx,
+                );
+            }
+            Err(error) => {
+                self.ai_transcription = AiTranscriptionState::Failed {
+                    source_name: Some(source_name),
+                    message: format!("生成的 MIDI 无法读取：{}", short_error(&error)),
+                };
+            }
+        }
+    }
+
+    fn fail_ai_transcription(&mut self, message: String, cx: &mut Context<Self>) {
+        let source_name = match &self.ai_transcription {
+            AiTranscriptionState::Working { source_name, .. } => Some(source_name.clone()),
+            _ => None,
+        };
+        self.ai_transcription = AiTranscriptionState::Failed {
+            source_name,
+            message,
+        };
+        cx.notify();
     }
 
     #[cfg(target_family = "wasm")]
@@ -1656,72 +1809,60 @@ impl AppView {
                     }
                 }
                 WebAiEvent::Done { midi_name, bytes } => {
-                    let source_name = match &self.ai_transcription {
-                        AiTranscriptionState::Working { source_name, .. } => source_name.clone(),
-                        _ => "歌曲".to_string(),
-                    };
-                    match MidiFile::from_bytes(&bytes, midi_name.clone()) {
-                        Ok(midi) => {
-                            let midi = Arc::new(midi);
-                            let mut midi_path = format!("AI MIDI/{midi_name}");
-                            if self.midi_cache.contains_key(&midi_path) {
-                                let stem = Path::new(&midi_name)
-                                    .file_stem()
-                                    .and_then(|stem| stem.to_str())
-                                    .unwrap_or("AI 歌曲");
-                                let extension = Path::new(&midi_name)
-                                    .extension()
-                                    .and_then(|ext| ext.to_str())
-                                    .unwrap_or("mid");
-                                let mut counter = 2usize;
-                                loop {
-                                    let candidate =
-                                        format!("AI MIDI/{stem} ({counter}).{extension}");
-                                    if !self.midi_cache.contains_key(&candidate) {
-                                        midi_path = candidate;
-                                        break;
-                                    }
-                                    counter += 1;
-                                }
-                            }
-                            let note_count = midi.total_notes;
-                            let duration = midi.length;
-                            self.midi_cache.insert(midi_path.clone(), midi);
-                            self.ai_transcription = AiTranscriptionState::Ready {
-                                source_name,
-                                midi_name,
-                                midi_path,
-                                note_count,
-                                duration,
-                                added_to: None,
-                            };
-                            self.toast(
-                                ToastKind::Success,
-                                format!("MIDI 已生成 · {note_count} 个音符"),
-                                cx,
-                            );
-                        }
-                        Err(error) => {
-                            self.ai_transcription = AiTranscriptionState::Failed {
-                                source_name: Some(source_name),
-                                message: format!("生成的 MIDI 无法读取：{}", short_error(&error)),
-                            };
-                        }
-                    }
+                    self.finish_ai_transcription(midi_name, &bytes, cx);
                 }
                 WebAiEvent::Failed { message } => {
-                    let source_name = match &self.ai_transcription {
-                        AiTranscriptionState::Working { source_name, .. } => {
-                            Some(source_name.clone())
-                        }
-                        _ => None,
-                    };
-                    self.ai_transcription =
-                        AiTranscriptionState::Failed { source_name, message };
+                    self.fail_ai_transcription(message, cx);
                 }
             }
         }
         cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn poll_ai_native(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        loop {
+            let Some(receiver) = self.ai_native_rx.as_ref() else {
+                break;
+            };
+            match receiver.try_recv() {
+                Ok(NativeAiEvent::Progress { stage, progress }) => {
+                    if let AiTranscriptionState::Working {
+                        stage: current_stage,
+                        progress: current_progress,
+                        ..
+                    } = &mut self.ai_transcription
+                    {
+                        *current_stage = stage;
+                        *current_progress = progress.clamp(0.0, 1.0);
+                        changed = true;
+                    }
+                }
+                Ok(NativeAiEvent::Done { midi_name, bytes }) => {
+                    self.ai_native_rx = None;
+                    self.finish_ai_transcription(midi_name, &bytes, cx);
+                    changed = true;
+                    break;
+                }
+                Ok(NativeAiEvent::Failed { message }) => {
+                    self.ai_native_rx = None;
+                    self.fail_ai_transcription(message, cx);
+                    changed = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.ai_native_rx = None;
+                    if matches!(self.ai_transcription, AiTranscriptionState::Working { .. }) {
+                        self.fail_ai_transcription("AI 识别任务异常中断".to_string(), cx);
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+        }
+        changed
     }
 
     fn add_ai_generated_to_playlist(

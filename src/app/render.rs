@@ -163,7 +163,7 @@ impl AppView {
                         .text_color(col(MUTED))
                         .text_align(TextAlign::Center)
                         .child(
-                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。AI 会在浏览器里识别其中的音符，并生成可直接播放的 MIDI 文件。",
+                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。AI 会在本机识别其中的音符，并生成可直接播放的 MIDI 文件。",
                         ),
                 )
                 .child(
@@ -184,7 +184,11 @@ impl AppView {
                         .text_color(col(FAINT))
                         .text_align(TextAlign::Center)
                         .child(
-                            "音频只在浏览器本地解码与识别，不会上传到服务器。首次分析需联网加载 Spotify Basic Pitch 模型。",
+                            if cfg!(target_family = "wasm") {
+                                "音频只在浏览器本地解码与识别，不会上传到服务器。首次分析需联网加载 Spotify Basic Pitch 模型。"
+                            } else {
+                                "音频只在本机解码与识别，不会上传到服务器。Windows 版内置 Spotify Basic Pitch 模型，可离线分析。"
+                            },
                         ),
                 ),
             AiTranscriptionState::Working {
@@ -248,7 +252,11 @@ impl AppView {
                         div()
                             .text_size(px(10.5))
                             .text_color(col(FAINT))
-                            .child("正在后台识别旋律，请保持页面打开…"),
+                            .child(if cfg!(target_family = "wasm") {
+                                "正在后台识别旋律，请保持页面打开…"
+                            } else {
+                                "正在后台识别旋律，完成后可选择要放入的播放列表…"
+                            }),
                     )
             }
             AiTranscriptionState::Ready {
@@ -1802,7 +1810,11 @@ impl AppView {
             (
                 match &self.ai_transcription {
                     AiTranscriptionState::Idle => {
-                        "AI 音乐转 MIDI · 上传歌曲即可在浏览器内识别并生成 MIDI".to_string()
+                        if cfg!(target_family = "wasm") {
+                            "AI 音乐转 MIDI · 上传歌曲即可在浏览器内识别并生成 MIDI".to_string()
+                        } else {
+                            "AI 音乐转 MIDI · 上传歌曲即可在本机识别并生成 MIDI".to_string()
+                        }
                     }
                     AiTranscriptionState::Working { stage, progress, .. } => format!(
                         "AI 音乐转 MIDI · {stage} · {:.0}%",

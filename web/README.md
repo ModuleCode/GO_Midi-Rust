@@ -38,6 +38,6 @@ powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 - **AI 音乐转 MIDI**：顶部「AI相关内容」Tab 支持上传 MP3 / WAV / OGG / FLAC / M4A 音频（最长 10 分钟）。主线程把音频解码为 22.05 kHz 单声道；`web/ai-transcribe-worker.js` 在模块 Worker 中加载 Spotify Basic Pitch 神经网络模型，识别音符并逐帧回报进度，由浏览器编码成单轨 120 BPM MIDI。完成后点击「选择播放列表」会弹出与在线下载同款的播放列表菜单；选择当前列表会立即载入，选择其它列表则只加入该列表。生成的曲目显示在 `AI MIDI/<源文件名> (AI).mid` 并保存在页面内存；音频不会上传，首次分析需联网下载模型，识别结果为实验性转录，可能包含误差。
 - 通道开合、列表搜索过滤、播放列表切换等共享界面可用。
 
-仍不可用：Windows 窗口枚举与 `SendInput` / `PostMessage` 按键注入（不向游戏窗口发送任何按键）、全局 F12 热键、键位导入/导出等其它文件对话框、NTP 网络校时。配置、下载结果与 AI 生成结果都不会落盘，刷新后播放列表和设置恢复默认。AI 音乐转 MIDI 目前只在 Web 版提供，桌面版点击上传按钮会提示该限制。
+仍不可用：Windows 窗口枚举与 `SendInput` / `PostMessage` 按键注入（不向游戏窗口发送任何按键）、全局 F12 热键、键位导入/导出等其它文件对话框、NTP 网络校时。配置、下载结果与 AI 生成结果都不会落盘，刷新后播放列表和设置恢复默认。Windows 桌面版也支持 AI 音乐转 MIDI：使用随程序内嵌的 `basic-pitch-rs` 模型离线识别，上传、进度、生成后选择播放列表的交互与 Web 版一致。
 
 以上边界都在 Rust 的 `#[cfg(target_family = "wasm")]` 路径或 Web 占位模块中，桌面 Windows 版本的行为与构建不受影响。

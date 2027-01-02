@@ -29,7 +29,7 @@
 
 ## 联网内容（MidiShow 在线搜索）
 
-顶部使用 GPUI Kit `TabBar` 提供两个标签页：
+顶部使用 GPUI Kit `TabBar` 提供标签页：
 
 - **当前内容**：原来的本地播放列表与演奏控制界面，保持原有全部功能。
 - **联网内容**：搜索并下载 MidiShow 在线曲库的 MIDI。输入曲名、作者或关键词后按 Enter 或点「搜索」；结果列表显示曲名、作者、时长、下载量、音轨数与文件大小，每页 20 条并支持上一页/下一页。点击某行的「下载」会弹出一个 GPUI Kit **播放列表 Picker**（`DropdownMenu` / `PopupMenu`）：菜单列出当前软件的所有播放列表与曲目数，并用 ✓ 标记当前播放列表；点击目标列表后开始下载，MIDI 保存到配置目录的 `midishow/<曲名> [<id>].mid` 并加入所选的播放列表。选择当前播放列表时仍会自动载入（之后切回「当前内容」即可播放）；选择其它列表时只加入目标列表并 Toast 提示，当前列表和已载入曲目不改变。**若搜索结果对应的 MIDI 已存在于任意播放列表中，该行右侧不再显示「下载」，而是显示绿色「✓ 已下载」标记**（优先匹配文件名末尾精确的 MidiShow ID；只有文件名**没有**数字编号时，才按归一化标题匹配手动导入的同名曲目——带不同编号的同名曲目不会互相标记）。点击「✓ 已下载」会切回「当前内容」、跳到对应播放列表，并选中/载入该曲目（不自动播放）。
@@ -39,6 +39,13 @@
 ![联网内容：MidiShow 搜索结果与已下载标记](preview-online-search.png)
 
 ![点击下载后选择目标播放列表](preview-download-playlist-picker.png)
+
+## AI 音乐转 MIDI（Windows / Web）
+
+顶部「AI相关内容」在上传、进度、生成结果和选择播放列表的交互上，Windows 版与 Web 版保持一致。上传音频后模型识别音符并生成 MIDI，随后点击「选择播放列表」弹出与下载相同的列表菜单：当前列表会立即载入，其它列表只加入；生成曲目存为内存虚拟路径 `AI MIDI/<源文件名> (AI).mid`，不写入磁盘。音频不会上传到服务器，识别结果为实验性转录，可能包含误差；音频最长 10 分钟。
+
+- **Windows 桌面版**：使用 `basic-pitch-rs 0.2.1`（Apache-2.0，非官方移植）的纯 Rust tract 后端，内置 Spotify Basic Pitch 的 ONNX 模型以离线运行，不需要 Python 或联网；`basic-pitch-cli` 的 symphonia / rubato 解码并重采样到 22.05 kHz 单声道。支持 WAV、AIFF、CAF、FLAC、MP3、Ogg Vorbis、MP4/M4A/MOV（AAC/ALAC）与 Matroska/WebM。解码和逐窗口推理在 `go-midi-ai` 后台线程运行，界面按真实窗口进度更新，结束后展示音符数与时长并等待用户选择播放列表。相关代码在 [`src/app/ai_native.rs`](../src/app/ai_native.rs)。
+- **Web 版**：上传后主线程解码，浏览器模块 Worker 运行 Spotify Basic Pitch 并逐帧回报进度，首次分析需联网从 jsDelivr 加载模型；详见 [`web/README.md`](../web/README.md)。
 
 ## 试听模式（内置 MIDI 播放器）
 
@@ -281,6 +288,7 @@ GO_Midi-Rust/（仓库根目录）
 │   ├── theme.rs               色板、字体、8px 圆角控件 / 14px 卡片
 │   ├── app/
 │   │   ├── mod.rs             应用状态与交互逻辑（播放列表、通道、定时、AB…）
+│   │   ├── ai_native.rs       Windows 端 Basic Pitch 解码、推理与 MIDI 生成
 │   │   ├── online.rs          MidiShow 搜索结果、下载与已下载匹配
 │   │   └── render.rs          单页 GPUI Kit 界面（不依赖页面切换）
 │   └── core/

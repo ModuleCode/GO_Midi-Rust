@@ -301,16 +301,18 @@ impl AppView {
                                         .segmented()
                                         .single()
                                         .child(
-                                            Toggle::new("ai-device-cpu")
-                                                .label("CPU")
-                                                .flex_1()
-                                                .checked(self.config.ai_device == AiDevice::Cpu),
+                                            ai_option_toggle(
+                                                "ai-device-cpu",
+                                                "CPU",
+                                                self.config.ai_device == AiDevice::Cpu,
+                                            ),
                                         )
                                         .child(
-                                            Toggle::new("ai-device-gpu")
-                                                .label("GPU")
-                                                .flex_1()
-                                                .checked(self.config.ai_device == AiDevice::Gpu),
+                                            ai_option_toggle(
+                                                "ai-device-gpu",
+                                                "GPU",
+                                                self.config.ai_device == AiDevice::Gpu,
+                                            ),
                                         )
                                         .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
                                             if next.first().copied().unwrap_or(false) {
@@ -343,22 +345,25 @@ impl AppView {
                                         .segmented()
                                         .single()
                                         .child(
-                                            Toggle::new("ai-model-small")
-                                                .label("small")
-                                                .flex_1()
-                                                .checked(self.config.ai_model == AiModelSize::Small),
+                                            ai_option_toggle(
+                                                "ai-model-small",
+                                                "small",
+                                                self.config.ai_model == AiModelSize::Small,
+                                            ),
                                         )
                                         .child(
-                                            Toggle::new("ai-model-medium")
-                                                .label("medium")
-                                                .flex_1()
-                                                .checked(self.config.ai_model == AiModelSize::Medium),
+                                            ai_option_toggle(
+                                                "ai-model-medium",
+                                                "medium",
+                                                self.config.ai_model == AiModelSize::Medium,
+                                            ),
                                         )
                                         .child(
-                                            Toggle::new("ai-model-large")
-                                                .label("large")
-                                                .flex_1()
-                                                .checked(self.config.ai_model == AiModelSize::Large),
+                                            ai_option_toggle(
+                                                "ai-model-large",
+                                                "large",
+                                                self.config.ai_model == AiModelSize::Large,
+                                            ),
                                         )
                                         .on_click(cx.listener(|this, next: &Vec<bool>, _, cx| {
                                             if next.first().copied().unwrap_or(false) {
@@ -2832,4 +2837,24 @@ fn split_playlist_number(title: &str) -> (Option<&str>, &str) {
 
 fn round_button(id: impl Into<ElementId>, icon_name: impl Into<Icon>, _size: f32) -> Button {
     Button::new(id).with_size(Size::Medium).shadow_xs().icon(icon_name)
+}
+
+/// Segmented Toggle used by the AI conversion options. The selected segment is
+/// rendered with the same near-black fill as primary actions and white text,
+/// so the active choice is unmistakable against the light outline.
+fn ai_option_toggle(id: &'static str, label: &'static str, checked: bool) -> Toggle {
+    let toggle = Toggle::new(id)
+        .label(label)
+        .flex_1()
+        .checked(checked);
+    if checked {
+        toggle
+            .bg(col(ACCENT))
+            .text_color(col(0xFFFFFF))
+            .font_weight(FontWeight::SEMIBOLD)
+    } else {
+        toggle
+            .text_color(col(TEXT_SOFT))
+            .font_weight(FontWeight::MEDIUM)
+    }
 }

@@ -1406,7 +1406,8 @@ impl AppView {
                             .checked(self.channels_expanded)
                             .bg(col(SURFACE_2))
                             .rounded(px(CONTROL_RADIUS))
-                            .label(if self.channels_expanded { "收起通道" } else { "打开通道" })
+                            .icon(gpui_kit::assets::IconName::SlidersHorizontal)
+                            .label(if self.channels_expanded { " 收起通道" } else { " 打开通道" })
                             .icon(if self.channels_expanded {
                                 IconName::ChevronUp
                             } else {

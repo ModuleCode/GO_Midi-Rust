@@ -894,20 +894,6 @@ impl AppView {
         } else {
             ("F12 注册中", col(SURFACE_2), col(MUTED))
         };
-        let now_ms = NtpClock::global().now_unix_ms();
-        let ntp_text = if self.ntp.synced {
-            format!("NTP {}", format_local_time(now_ms, "%H:%M:%S"))
-        } else if self.ntp.syncing {
-            "NTP 同步中…".into()
-        } else {
-            "NTP 未同步".into()
-        };
-        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
-        let toggle_schedule = if scheduled {
-            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
-        } else {
-            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
-        };
         let decompose_button = if self.config.decompose {
             Button::new("decompose-toggle").with_size(Size::Medium).shadow_xs().primary()
         } else {
@@ -922,7 +908,7 @@ impl AppView {
         div()
             .h_flex()
             .items_center()
-            .gap_1()
+            .gap_2()
             .h(px(32.))
             .flex_shrink_0()
             .child(
@@ -1020,35 +1006,27 @@ impl AppView {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
             )
+            .child(
+                Switch::new("channels-toggle")
+                    .checked(self.channels_expanded)
+                    .label("展开通道")
+                    .tooltip(if self.channels_expanded {
+                        "当前已展开；关闭可收起通道"
+                    } else {
+                        "打开可展开通道"
+                    })
+                    .on_change(cx.listener(|this, checked, _, cx| {
+                        this.channels_expanded = *checked;
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1())
+            .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
             .child(
                 div()
-                    .h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new("ntp-chip")
-                            .with_size(Size::Medium).shadow_xs()
-                            .ghost().shadow_xs()
-                            .icon(IconName::RefreshCw)
-                            .label(ntp_text)
-                            .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
-                    )
-                    .child(small_caps("定时", col(MUTED)))
-                    .child(
-                        div().w(px(100.)).child(
-                            Input::new(&self.schedule_input)
-                                .with_size(Size::Medium).shadow_xs()
-                                .prefix(icon(IconName::Calendar, 13., col(MUTED))),
-                        ),
-                    )
-                    .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
-                        if this.snapshot.status == EngineStatus::Scheduled {
-                            this.cancel_schedule(cx)
-                        } else {
-                            this.schedule_from_input(cx)
-                        }
-                    }))),
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child("全局播放 / 暂停"),
             )
     }
 
@@ -1343,12 +1321,19 @@ impl AppView {
     }
 
     fn render_control_groups(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (hotkey_text, hotkey_bg, hotkey_fg) = if self.hotkey_error.is_some() {
-            ("F12 被占用", col(AMBER_DARK), col(AMBER))
-        } else if self.hotkey_registered {
-            ("F12 就绪", col(GREEN_DARK), col(GREEN))
+        let now_ms = NtpClock::global().now_unix_ms();
+        let ntp_text = if self.ntp.synced {
+            format!("NTP {}", format_local_time(now_ms, "%H:%M:%S"))
+        } else if self.ntp.syncing {
+            "NTP 同步中…".into()
         } else {
-            ("F12 注册中", col(SURFACE_2), col(MUTED))
+            "NTP 未同步".into()
+        };
+        let scheduled = self.snapshot.status == EngineStatus::Scheduled;
+        let toggle_schedule = if scheduled {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().danger().label("取消定时")
+        } else {
+            Button::new("schedule-toggle").with_size(Size::Medium).shadow_xs().primary().label("定时")
         };
         GroupBox::new()
             .id("bottom-dock")
@@ -1406,47 +1391,29 @@ impl AppView {
                     .child(Self::render_toolbar_separator())
                     .child(self.render_latency_control())
                     .child(Self::render_toolbar_separator())
-                    .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
                     .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(col(MUTED))
-                            .child("全局播放 / 暂停"),
+                        Button::new("ntp-chip")
+                            .with_size(Size::Medium).shadow_xs()
+                            .ghost().shadow_xs()
+                            .icon(IconName::RefreshCw)
+                            .label(ntp_text)
+                            .on_click(cx.listener(|this, _, _, cx| this.sync_ntp(cx)))
                     )
-                    .child(div().flex_1())
+                    .child(small_caps("定时", col(MUTED)))
                     .child(
-                        GroupBox::new()
-                            .id("channels-group")
-                            .title(
-                                div()
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(col(MUTED))
-                                    .child("通道"),
-                            )
-                            .border_1()
-                            .border_color(col(BORDER_SOFT))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(col(SURFACE_2))
-                            .pt_1()
-                            .px_2()
-                            .pb_1()
-                            .gap_1()
-                            .child(
-                                Switch::new("channels-toggle")
-                                    .checked(self.channels_expanded)
-                                    .label("展开通道")
-                                    .tooltip(if self.channels_expanded {
-                                        "当前已展开；关闭可收起通道"
-                                    } else {
-                                        "打开可展开通道"
-                                    })
-                                    .on_change(cx.listener(|this, checked, _, cx| {
-                                        this.channels_expanded = *checked;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                        div().w(px(100.)).child(
+                            Input::new(&self.schedule_input)
+                                .with_size(Size::Medium).shadow_xs()
+                                .prefix(icon(IconName::Calendar, 13., col(MUTED))),
+                        ),
+                    )
+                    .child(toggle_schedule.on_click(cx.listener(|this, _, _, cx| {
+                        if this.snapshot.status == EngineStatus::Scheduled {
+                            this.cancel_schedule(cx)
+                        } else {
+                            this.schedule_from_input(cx)
+                        }
+                    }))),
             )
     }
 

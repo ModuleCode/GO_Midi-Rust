@@ -13,7 +13,7 @@ use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, NumberInput};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -194,7 +194,14 @@ impl AppView {
                     ),
             );
         }
-        let header_actions = header_actions.child(status_pill);
+        let header_actions = if matches!(
+            self.ai_transcription,
+            AiTranscriptionState::Working { .. } | AiTranscriptionState::Adjusting { .. }
+        ) {
+            header_actions
+        } else {
+            header_actions.child(status_pill)
+        };
         let body = match &self.ai_transcription {
             AiTranscriptionState::Idle => div()
                 .flex()
@@ -1384,6 +1391,7 @@ impl AppView {
     }
 
     fn render_track_row(&self, index: usize, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let menu_view = cx.entity();
         let title = file_stem(path);
         let (track_number, stripped_title) = split_playlist_number(&title);
         let display_title = if stripped_title.is_empty() {
@@ -1529,6 +1537,28 @@ impl AppView {
                 round_button(("track-remove", index), gpui_kit::assets::IconName::Trash, 28.)
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_track(index, cx))),
             )
+            .context_menu(move |menu, _window, _cx| {
+                let rename_view = menu_view.clone();
+                let delete_view = menu_view.clone();
+                menu.item(
+                    PopupMenuItem::new("重命名")
+                        .icon(IconName::FileText)
+                        .on_click(move |_, window, cx| {
+                            rename_view.update(cx, |this, cx| {
+                                this.open_rename_track_dialog(index, window, cx)
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("删除")
+                        .danger()
+                        .on_click(move |_, _window, cx| {
+                            delete_view.update(cx, |this, cx| {
+                                this.remove_track(index, cx);
+                            });
+                        }),
+                )
+            })
             .into_any_element()
     }
 
@@ -2242,7 +2272,10 @@ impl AppView {
         let dialog = self.dialog.as_ref()?;
         let needs_input = matches!(
             dialog.kind,
-            DialogKind::NewPlaylist | DialogKind::RenamePlaylist(_) | DialogKind::RenameAiMidi
+            DialogKind::NewPlaylist
+                | DialogKind::RenamePlaylist(_)
+                | DialogKind::RenameAiMidi
+                | DialogKind::RenameTrack(_)
         );
         let confirm = if dialog.danger {
             Button::new("dialog-confirm").danger()

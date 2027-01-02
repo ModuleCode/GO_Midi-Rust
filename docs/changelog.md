@@ -453,3 +453,10 @@
 - 复现：Rust 探针中，主 Engine 在 `Idle` 形态持有 `audition=true` 的 MIDI 输出；调用 `set_audition_mode(false)` 后仅固定等待 80ms，新预览 Engine 的 `midiOutOpen` 仍报 WinMM 4（设备已在使用中）。等待 800ms 后同一操作成功，说明 `State::audition` 立即变 false 但 worker 实际关闭 `AuditionOutput` 是异步的，固定延时不够。
 - 修复：`State` 新增 `audition_device_open`，worker 在 `AuditionOutput::open()` 成功后置 true、drop 时置 false 并 `Condvar::notify_all()`；新增 `Engine::wait_until_audition_device_closed(timeout)` 等真实句柄释放。`refresh_ai_preview_audio` 不再 sleep，调用该方法最多等 2 秒；超时则取消本次播放并恢复主试听。
 - 验证：临时 Rust 硬件探针分别覆盖主试听 `Playing` 与 `Idle` 两种状态，`set_audition_mode(false)` + `wait_until_audition_device_closed(2s)` 后，新建预览 Engine 均报告 `audition=true`、`audition_error=None`、`status=Playing`（`--test-threads=1`）；探针不纳入仓库测试。最终永久测试 `cargo test --release --lib` 为 **44 passed; 0 failed**。
+
+### 2027-01-03：精简 AI 状态标签与曲目右键菜单
+
+- **隐藏状态胶囊**：AI 页面顶部右侧在 `Working` 时不再显示「分析中 N%」，在 `Adjusting` 时不再显示「可调整草稿」。`render_ai_tab` 仍保留 `status_pill` 计算，但仅在 Idle / 文件已就绪 / Ready / Failed 时挂到 `header_actions`；转换页和调整页只显示各自需要的内容（进度显示仍在正文及底部状态栏）。
+- **曲目列表右键菜单**：给 `render_track_row` 的 row 添加 GPUI Kit `ContextMenuExt::context_menu`，菜单包含「重命名」和 danger「删除」两项。右键任意曲目，选择「重命名」打开 `DialogKind::RenameTrack(usize)` 输入框（复用 `dialog_input`，预填原文件名）；确认调用 `rename_track_file`。选择「删除」调用已有的 `remove_track(index, cx)`（仅从当前播放列表移除，不删磁盘文件），和行尾垃圾桶按钮语义一致。
+- **通用重命名路径维护**：把原 `rename_ai_midi_file` 的具体逻辑抽成 `rename_midi_file_by_path(old_path, input, cx)`，供 AI 完成页重命名与列表右键重命名共用：检查目标重名（磁盘 / midi_cache / 所有播放列表），执行 `std::fs::rename`，更新所有播放列表条目、`config.last_file`、`loaded_path`、已载入的 `self.midi.name/path`、`midi_cache` 键、`ai_edit.midi_path` 以及 `Ready` / `Adjusting` 的 MIDI name/path。`normalize_ai_midi_stem` 的去后缀、非法字符与空名校验对两者一致。
+- **检查**：`cargo test --release --lib` **44 passed; 0 failed**；本轮未构建 Web 端，未做界面截图实测。

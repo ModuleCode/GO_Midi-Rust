@@ -36,8 +36,8 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 | 播放控制 | 播放 / 暂停 / 停止 / 进度跳转、4 档倍速、5 种播放模式、AB 循环、自然结束与列表续播。 |
 | 联网内容 | 搜索并下载 MidiShow 曲库，可指定目标播放列表；已下载曲目带独立标记并可跳转载入。 |
 | 试听与定时 | Windows 内置 MIDI 合成器试听；NTP 校时、定时播放与延迟补偿；Web 版试听改用 WebAudio。 |
-| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「AI相关内容」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第二步可选择 CPU/GPU 与 small/medium/large；第三步提供钢琴卷帘（每个乐器使用互不重复的颜色）、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整；0 音符的音轨会被移除。确认后保存到运行目录下的 `midishow` 文件夹。首次需要接受模型许可并配置 `HF_TOKEN`。 |
-| 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「当前内容」「联网内容」「AI相关内容」三个 Tab。 |
+| AI 音乐转 MIDI | Windows 桌面版使用 vendored 的 [MuScriptor](https://github.com/muscriptor/muscriptor) `large` 模型：在「AI音乐转MIDI」页分四步「上传文件」→「开始转换」→「修改与调整」→「选择保存到的列表」，第一次点「开始转换」时 Rust 自动在后台启动 MuScriptor Python 进程。第二步可选择 CPU/GPU 与 small/medium/large；第三步提供钢琴卷帘（每个乐器使用互不重复的颜色）、可听预览、音轨 S 独奏 / 静音、悬停高亮与速度、拍号调整；0 音符的音轨会被移除。确认后保存到运行目录下的 `midishow` 文件夹。首次需要接受模型许可并配置 `HF_TOKEN`。 |
+| 现代界面 | GPUI Kit 组件与浅色主题，顶部包含「本地内容」「联网内容」「AI音乐转MIDI」三个 Tab。 |
 | Web 版 | 同一套界面编译为 WebAssembly，支持本地 MIDI 导入、真实播放进度、WebAudio 试听、在线搜索与下载、AI 音乐转 MIDI。 |
 
 更完整的界面说明、键位格式、配置项和迁移说明见 [详细说明](docs/reference.md)。
@@ -58,7 +58,7 @@ GO_MIDI! 是面向 Windows 游戏自动演奏的 MIDI 工具。导入 `.mid` / `
 MuScriptor（Kyutai × Mirelo，[上游仓库](https://github.com/muscriptor/muscriptor)）的 Python 源码已经固定在
 `third_party/muscriptor/`（commit `2d8f328`，代码 MIT）。Rust 桌面版不再使用 Basic Pitch，也不要求你先手动运行 HTTP 服务：
 
-- 在「AI相关内容」选择音频并点击 **「开始转换」** 后，`go-midi-ai` 后台线程找到仓库内的 `backend/muscriptor_server.py` 和 `.venv-muscriptor` 的 Python，自动以隐藏进程启动 MuScriptor large（默认端口 8222，占用时选空闲端口）。
+- 在「AI音乐转MIDI」选择音频并点击 **「开始转换」** 后，`go-midi-ai` 后台线程找到仓库内的 `backend/muscriptor_server.py` 和 `.venv-muscriptor` 的 Python，自动以隐藏进程启动 MuScriptor large（默认端口 8222，占用时选空闲端口）。
 - 后台加载模型完成后，Rust 通过 `/health` 检查，然后用 multipart 上传音频到 `/transcribe`；`progress` SSE 的 `completed/total` 更新进度条，`transcription_complete` 里的 MIDI 进入「修改与调整」。
 - 同一个后台在当前程序生命周期内复用；桌面程序退出时，Python 端的 parent-pid watchdog 自动结束后台。启动日志位于 `%TEMP%\go-midi-muscriptor-backend.log`。
 
@@ -80,7 +80,7 @@ Web 端已停止维护；本仓库当前只以 Windows 桌面版为交付目标�
 要求 Rust 1.101+（Edition 2024）、Visual Studio 2022 Build Tools（MSVC + Windows SDK）和 CMake。
 
 ```powershell
-cargo test                    # 43 项单元测试
+cargo test                    # 44 项单元测试
 cargo run                     # 开发运行
 cargo build --release         # 发布构建：target\release\GO_Midi-Rust.exe
 python scripts/generate_samples.py

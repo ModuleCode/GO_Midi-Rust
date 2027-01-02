@@ -128,6 +128,8 @@ struct State {
     /// `(vk, target_hwnd)` → 活跃引用计数，语义与原版一致。
     active_keys: HashMap<(u16, isize), u32>,
     audition: bool,
+    /// True only while the worker currently owns an open `AuditionOutput`.
+    audition_device_open: bool,
     audition_events: Vec<AuditionEvent>,
     audition_next_idx: usize,
     audition_error: Option<String>,
@@ -159,6 +161,7 @@ impl State {
             completion_seq: 0,
             active_keys: HashMap::new(),
             audition: false,
+            audition_device_open: false,
             audition_events: Vec::new(),
             audition_next_idx: 0,
             audition_error: None,
@@ -384,6 +387,28 @@ impl Engine {
         state.release_pending = true;
         state.seek_requested = true;
         self.shared.cv.notify_all();
+    }
+
+    /// Wait until the worker has actually closed its Windows MIDI output
+    /// handle after `set_audition_mode(false)`. `State::audition` changes
+    /// immediately, but MIDI_MAPPER's GS Wavetable Synth permits only one open
+    /// handle, so another Engine must not race ahead of the asynchronous drop.
+    pub fn wait_until_audition_device_closed(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.lock();
+        while state.audition_device_open {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, _) = self
+                .shared
+                .cv
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|lock| lock.into_inner());
+            state = guard;
+        }
+        true
     }
 
     /// 设置 AB 循环点。两个都为 `None` 时清除；启用循环由调用方决定是否播放。
@@ -709,10 +734,12 @@ fn worker_main(shared: Arc<Shared>) {
             match AuditionOutput::open() {
                 Ok(output) => {
                     audition_output = Some(output);
+                    state.audition_device_open = true;
                     state.audition_error = None;
                 }
                 Err(error) => {
                     state.audition = false;
+                    state.audition_device_open = false;
                     state.audition_error = Some(error);
                     state.status = EngineStatus::Idle;
                     state.plan_dirty = true;
@@ -724,6 +751,8 @@ fn worker_main(shared: Arc<Shared>) {
             }
         } else if !state.audition && audition_output.is_some() {
             drop(audition_output.take());
+            state.audition_device_open = false;
+            shared.cv.notify_all();
         }
 
         if state.plan_dirty {
@@ -1171,4 +1200,5 @@ mod tests {
         assert_eq!(engine.snapshot().status, EngineStatus::Playing);
         engine.shutdown();
     }
+
 }

@@ -300,6 +300,7 @@ fn window_pending_key(target: &WindowTarget) -> String {
 pub enum DialogKind {
     NewPlaylist,
     RenamePlaylist(usize),
+    RenameAiMidi,
     ClearPlaylist,
     DeletePlaylist(usize),
 }
@@ -310,6 +311,32 @@ pub struct DialogState {
     pub message: String,
     pub confirm_label: String,
     pub danger: bool,
+}
+
+fn normalize_ai_midi_stem(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let stem = if lower.ends_with(".mid") {
+        &trimmed[..trimmed.len() - 4]
+    } else if lower.ends_with(".midi") {
+        &trimmed[..trimmed.len() - 5]
+    } else {
+        trimmed
+    }
+    .trim();
+    if stem.is_empty() {
+        return Err("MIDI 文件名不能为空".to_string());
+    }
+    if stem == "." || stem == ".." || stem.ends_with('.') {
+        return Err("MIDI 文件名不能以句点结尾".to_string());
+    }
+    if stem
+        .chars()
+        .any(|character| character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+    {
+        return Err("MIDI 文件名不能包含 \\ / : * ? \" < > | 等字符".to_string());
+    }
+    Ok(stem.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3248,6 +3275,110 @@ impl AppView {
         cx.notify();
     }
 
+    fn open_rename_ai_midi_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let midi_name = match &self.ai_transcription {
+            AiTranscriptionState::Ready { midi_name, .. } => midi_name.clone(),
+            _ => return,
+        };
+        let stem = Path::new(&midi_name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&midi_name)
+            .to_string();
+        self.dialog = Some(DialogState {
+            kind: DialogKind::RenameAiMidi,
+            title: "重命名 MIDI 文件".into(),
+            message: "输入新的文件名（不需要输入 .mid 扩展名）。文件将保存在原来的 midishow 文件夹中。".into(),
+            confirm_label: "保存".into(),
+            danger: false,
+        });
+        self.dialog_input.update(cx, |state, cx| {
+            state.set_value(stem, window, cx);
+        });
+        let handle = self.dialog_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn rename_ai_midi_file(
+        &mut self,
+        input: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<String>, String> {
+        let Some((old_name, old_path)) = (match &self.ai_transcription {
+            AiTranscriptionState::Ready {
+                midi_name,
+                midi_path,
+                ..
+            } => Some((midi_name.clone(), midi_path.clone())),
+            _ => None,
+        }) else {
+            return Err("当前没有可重命名的 MIDI 文件".to_string());
+        };
+        let stem = normalize_ai_midi_stem(input)?;
+        let extension = Path::new(&old_name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("mid");
+        let new_name = format!("{stem}.{extension}");
+        if new_name.eq_ignore_ascii_case(&old_name) {
+            return Ok(None);
+        }
+        let old_path_buf = PathBuf::from(&old_path);
+        let parent = old_path_buf
+            .parent()
+            .ok_or_else(|| "找不到 MIDI 文件所在的 midishow 文件夹".to_string())?;
+        let new_path_buf = parent.join(&new_name);
+        let new_path = new_path_buf.to_string_lossy().into_owned();
+        if new_path_buf.exists() || self.midi_cache.contains_key(&new_path) {
+            return Err(format!("midishow 中已存在同名文件：{new_name}"));
+        }
+        let midi = self
+            .midi_cache
+            .get(&old_path)
+            .cloned()
+            .ok_or_else(|| "找不到当前的 MIDI 草稿".to_string())?;
+        std::fs::rename(&old_path_buf, &new_path_buf)
+            .map_err(|error| format!("无法重命名 MIDI 文件：{error}"))?;
+
+        self.midi_cache.remove(&old_path);
+        self.midi_cache.insert(new_path.clone(), midi);
+        let mut playlist_changed = false;
+        for playlist in &mut self.config.playlists {
+            for file in &mut playlist.files {
+                if *file == old_path {
+                    *file = new_path.clone();
+                    playlist_changed = true;
+                }
+            }
+        }
+        if self.loaded_path.as_deref() == Some(old_path.as_str()) {
+            self.loaded_path = Some(new_path.clone());
+        }
+        if let Some(editor) = self.ai_edit.as_mut() {
+            if editor.midi_path == old_path {
+                editor.midi_path = new_path.clone();
+            }
+        }
+        if let AiTranscriptionState::Ready {
+            midi_name,
+            midi_path,
+            ..
+        } = &mut self.ai_transcription
+        {
+            *midi_name = new_name.clone();
+            *midi_path = new_path;
+        }
+        if playlist_changed {
+            self.save_config_quiet(cx);
+        }
+        Ok(Some(new_name))
+    }
+
     fn open_confirm_dialog(&mut self, kind: DialogKind, cx: &mut Context<Self>) {
         let (title, message, confirm_label, danger) = match kind {
             DialogKind::ClearPlaylist => (
@@ -3337,6 +3468,24 @@ impl AppView {
                 }
                 self.save_config_quiet(cx);
                 self.toast(ToastKind::Success, format!("已重命名为「{name}」"), cx);
+            }
+            DialogKind::RenameAiMidi => {
+                let name = self.dialog_input.read(cx).value().trim().to_string();
+                match self.rename_ai_midi_file(&name, cx) {
+                    Ok(Some(new_name)) => {
+                        self.toast(
+                            ToastKind::Success,
+                            format!("已重命名 MIDI 文件为「{new_name}」"),
+                            cx,
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(message) => {
+                        self.dialog = Some(dialog);
+                        self.toast(ToastKind::Warning, message, cx);
+                        return;
+                    }
+                }
             }
             DialogKind::ClearPlaylist => {
                 let had_loaded = self.loaded_path.as_ref().is_some_and(|loaded| {
@@ -4233,9 +4382,27 @@ pub fn format_duration_ms(ms: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Playlist, navigate_candidates, parse_schedule_input, unique_playlist_name};
+    use super::{
+        Playlist, navigate_candidates, normalize_ai_midi_stem, parse_schedule_input,
+        unique_playlist_name,
+    };
     use crate::core::config::PlayMode;
     use crate::core::ntp::NtpClock;
+
+    #[test]
+    fn ai_midi_rename_validation_strips_extension_and_rejects_bad_names() {
+        assert_eq!(
+            normalize_ai_midi_stem("new song.mid").unwrap(),
+            "new song"
+        );
+        assert_eq!(normalize_ai_midi_stem("  Take 2.MIDI ").unwrap(), "Take 2");
+        assert!(normalize_ai_midi_stem("").is_err());
+        assert!(normalize_ai_midi_stem("..").is_err());
+        assert!(normalize_ai_midi_stem("a/b").is_err());
+        assert!(normalize_ai_midi_stem("a:b").is_err());
+        assert!(normalize_ai_midi_stem("name.").is_err());
+        assert!(normalize_ai_midi_stem(".mid").is_err());
+    }
 
     #[test]
     fn sequential_navigation_respects_mode_boundaries() {

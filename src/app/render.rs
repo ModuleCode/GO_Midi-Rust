@@ -91,9 +91,9 @@ impl AppView {
                     .underline()
                     .with_size(Size::Medium)
                     .selected_index(selected)
-                    .child(Tab::new().label("当前内容"))
+                    .child(Tab::new().label("本地内容"))
                     .child(Tab::new().label("联网内容"))
-                    .child(Tab::new().label("AI相关内容"))
+                    .child(Tab::new().label("AI音乐转MIDI"))
                     .on_click(move |index, _window, cx| {
                         let active = match *index {
                             1 => AppTab::Online,
@@ -415,16 +415,6 @@ impl AppView {
                                     cx.listener(|this, _, _, cx| this.start_ai_conversion(cx)),
                                 ),
                         )
-                        .child(
-                            Button::new("ai-reselect-song")
-                                .with_size(Size::Medium)
-                                .shadow_xs()
-                                .icon(IconName::Plus)
-                                .label("重新上传")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_ai_song_upload(cx)
-                                })),
-                        ),
                 ),
             AiTranscriptionState::Working {
                 source_name,
@@ -444,7 +434,6 @@ impl AppView {
                     .bg(col(SURFACE))
                     .border_1()
                     .border_color(col(BORDER_SOFT))
-                    .child(icon(IconName::LoaderCircle, 44., col(ACCENT)))
                     .child(
                         div()
                             .text_size(px(18.))
@@ -543,6 +532,14 @@ impl AppView {
                         }
                         menu
                     });
+                let rename_button = Button::new("ai-rename-midi")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .icon(IconName::FileText)
+                    .label("重命名 MIDI 文件")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_rename_ai_midi_dialog(window, cx)
+                    }));
                 let added_notice = if let Some(playlist_name) = added_to {
                     div()
                         .h_flex()
@@ -606,7 +603,14 @@ impl AppView {
                                 format_time(*duration)
                             )),
                     )
-                    .child(save_button)
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(save_button)
+                            .child(rename_button),
+                    )
                     .child(added_notice)
                     .child(
                         div()
@@ -2238,7 +2242,7 @@ impl AppView {
         let dialog = self.dialog.as_ref()?;
         let needs_input = matches!(
             dialog.kind,
-            DialogKind::NewPlaylist | DialogKind::RenamePlaylist(_)
+            DialogKind::NewPlaylist | DialogKind::RenamePlaylist(_) | DialogKind::RenameAiMidi
         );
         let confirm = if dialog.danger {
             Button::new("dialog-confirm").danger()

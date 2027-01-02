@@ -364,7 +364,17 @@ impl AppView {
             self.engine.set_audition_mode(false);
             self.snapshot = self.engine.snapshot();
             self.ai_preview_restore_audition = true;
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            if !self
+                .engine
+                .wait_until_audition_device_closed(std::time::Duration::from_secs(2))
+            {
+                if let Some(editor) = self.ai_edit.as_mut() {
+                    editor.playing = false;
+                    editor.play_started_at = None;
+                }
+                self.release_ai_preview_engine();
+                return;
+            }
         }
         let engine = self.ensure_ai_preview_engine();
         engine.load_midi(preview);

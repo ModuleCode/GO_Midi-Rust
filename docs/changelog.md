@@ -437,5 +437,19 @@
 - **下一步移至顶部**：`render_ai_tab` 只在 `Adjusting` 状态构造 primary `ai-confirm-adjustments` 按钮，并放在标题行 `header_actions` 的「上一步」之后、状态胶囊之前；底部 footer 只保留草稿名/音符数/音轨数。`confirm_ai_adjustments` 改为 `pub(crate)` 供渲染层调用。
 - **右侧栏可滚动**：钢琴卷帘右侧的 `sidebar` 增加 `.id("ai-adjustment-sidebar").min_h_0().overflow_y_scroll()`，窗口高度不足时「乐器」与「速度与小节」可纵向滚动，不再被裁切。
 - **图二钢琴卷帘缩放与平移**：`AiEditorState` 新增 `zoom_seconds`（默认 16 秒）与 `view_start`；`ai_visible_window` 统一处理跟随播放头居中与手动视窗。`plot` 变为 stateful，`.on_scroll` 根据滚动量指数缩放（向上滚放大、向下滚缩小、锚定鼠标所在时间位置），并在缩放后关闭自动跟随；`Shift+滚轮` / 水平滚动可平移。新增 `on_prepaint` 记录 `ai_roll_bounds`；左键按住拖动按像素差换算时间平移并关闭自动跟随；`on_mouse_up` 结束拖动。顶部提示改为「滚轮缩放 · Shift+滚轮或按住拖动平移」；「跟随播放头」重新开启时以当前缩放保持居中。BPM 改变时同步缩放 `zoom_seconds` / `view_start`，回开头/换拍号/恢复默认时把视窗回到起点。
-- **试听模式修复**：发现 Microsoft GS Wavetable Synth 经 `MIDI_MAPPER` 只能同时有一个打开句柄（Python 实测第二次 `midiOutOpen` 返回 4）。AI 调整页之前的独立预览 Engine 在暂停/切页后仍保持 `audition=true`，持续占用 MIDI 输出，导致回到「当前内容」开启「试听模式」时主引擎打不开设备并失败。现在 `release_ai_preview_engine` 在预览暂停、自然结束、修改速度/拍号、确认或切离 AI 页时 `shutdown()` 预览 Engine 并置空（同步 join worker，释放 MIDI 句柄）；若用户此前开着主引擎的试听模式，记录 `ai_preview_restore_audition` 并在释放后自动恢复。主引擎在 AI 预览开始前若 `snapshot.audition` 为真，先 `set_audition_mode(false)` 并等待约 80ms 释放句柄，再由新预览 Engine 打开试听；旧代码中不释放句柄的 `engine.pause()` 路径已移除。`poll_ai_editor` 自然结束时也走统一释放逻辑。
+- **试听模式修复**：发现 Microsoft GS Wavetable Synth 经 `MIDI_MAPPER` 只能同时有一个打开句柄（Python 实测第二次 `midiOutOpen` 返回 4）。AI 调整页之前的独立预览 Engine 在暂停/切页后仍保持 `audition=true`，持续占用 MIDI 输出，导致回到「当前内容」开启「试听模式」时主引擎打不开设备并失败。现在 `release_ai_preview_engine` 在预览暂停、自然结束、修改速度/拍号、确认或切离 AI 页时 `shutdown()` 预览 Engine 并置空（同步 join worker，释放 MIDI 句柄）；若用户此前开着主引擎的试听模式，记录 `ai_preview_restore_audition` 并在释放后自动恢复。主引擎在 AI 预览开始前若 `snapshot.audition` 为真，先 `set_audition_mode(false)`，并通过新增的 `wait_until_audition_device_closed(2s)` 等 worker 真正关闭输出句柄后，再由新预览 Engine 打开试听；旧代码中不释放句柄的 `engine.pause()` 路径已移除。`poll_ai_editor` 自然结束时也走统一释放逻辑。
 - **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` **43 passed; 0 failed**。本轮未构建 Web 端，未进行界面截图实测。
+
+### 2027-01-03：顶部名称、转换页精简与完成页 MIDI 重命名
+
+- **顶部 Tab 改名**：`当前内容` → `本地内容`；`AI相关内容` → `AI音乐转MIDI`；`联网内容` 不变。
+- **开始转换页**：移除「重新上传」按钮，只保留主要操作「开始转换」；返回第一步通过顶部「上一步」完成。转换中（`Working` 状态）删除 `LoaderCircle` 圆形加载图标，保留「正在转换 MIDI…」标题、进度条、阶段文字和百分比。
+- **完成页重命名 MIDI 文件**：在 `Ready` 页「选择播放列表」旁新增「重命名 MIDI 文件」按钮（`ai-rename-midi`）。复用原有 GPUI Kit 文本对话框和 `dialog_input`，新增 `DialogKind::RenameAiMidi` 与 `open_rename_ai_midi_dialog`。输入预填当前文件主文件名，提示无需输入 `.mid`；`normalize_ai_midi_stem` 去除大小写 `.mid` / `.midi` 后缀并拒绝空名、`.` / `..`、结尾句点及 `\\ / : * ? " < > |` 与控制字符。`rename_ai_midi_file` 校验同名文件冲突后调用 `std::fs::rename`，同步迁移 `midi_cache` 键、所有播放列表中的旧路径、`loaded_path`、`ai_edit.midi_path` 以及 `Ready` 的 `midi_name` / `midi_path`；已加入列表的曲目重命名后仍可载入，确认导出或返回编辑时也使用新路径。重命名失败/重名/非法名称时保留对话框并给出警告 Toast。
+- **检查**：新增 `ai_midi_rename_validation_strips_extension_and_rejects_bad_names`；`cargo test --release --lib` 全量 **44 passed; 0 failed**。README 和 reference 的顶部名称、按钮及完成页说明同步；未构建 Web 端，未做界面截图实测。
+
+### 2027-01-03：修复开启过试听模式后 AI 调整页播放失灵
+
+- 用户反馈：先在「本地内容」开启「试听模式」，再生成 MIDI，第三步「修改与调整」的播放按钮没有声音。
+- 复现：Rust 探针中，主 Engine 在 `Idle` 形态持有 `audition=true` 的 MIDI 输出；调用 `set_audition_mode(false)` 后仅固定等待 80ms，新预览 Engine 的 `midiOutOpen` 仍报 WinMM 4（设备已在使用中）。等待 800ms 后同一操作成功，说明 `State::audition` 立即变 false 但 worker 实际关闭 `AuditionOutput` 是异步的，固定延时不够。
+- 修复：`State` 新增 `audition_device_open`，worker 在 `AuditionOutput::open()` 成功后置 true、drop 时置 false 并 `Condvar::notify_all()`；新增 `Engine::wait_until_audition_device_closed(timeout)` 等真实句柄释放。`refresh_ai_preview_audio` 不再 sleep，调用该方法最多等 2 秒；超时则取消本次播放并恢复主试听。
+- 验证：临时 Rust 硬件探针分别覆盖主试听 `Playing` 与 `Idle` 两种状态，`set_audition_mode(false)` + `wait_until_audition_device_closed(2s)` 后，新建预览 Engine 均报告 `audition=true`、`audition_error=None`、`status=Playing`（`--test-threads=1`）；探针不纳入仓库测试。最终永久测试 `cargo test --release --lib` 为 **44 passed; 0 failed**。

@@ -266,6 +266,11 @@ impl ConfigStore {
     }
 
     pub fn save(&self, config: &AppConfig) -> Result<()> {
+        // The browser build is intentionally in-memory: keep the shared UI
+        // state updates quiet instead of surfacing a wasm fs error toast.
+        if cfg!(target_family = "wasm") {
+            return Ok(());
+        }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }

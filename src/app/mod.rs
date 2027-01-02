@@ -925,7 +925,7 @@ impl AppView {
                     .current_playlist()
                     .is_some_and(|playlist| playlist.files.iter().any(|file| file == path))
             })
-            .filter(|path| Path::new(path).is_file());
+            .filter(|path| view.track_available(path));
         let cli_file = std::env::args_os()
             .skip(1)
             .map(PathBuf::from)
@@ -983,6 +983,20 @@ impl AppView {
         .detach();
 
         view
+    }
+
+    /// Whether a playlist entry can be loaded in the current environment.
+    /// The Web build has no file system; imported MIDI bytes are parsed into
+    /// `midi_cache` under a display-only virtual path.
+    fn track_available(&self, path: &str) -> bool {
+        #[cfg(target_family = "wasm")]
+        {
+            self.midi_cache.contains_key(path)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            Path::new(path).is_file()
+        }
     }
 
     /// 可播放（非空）音轨的真实 MIDI 索引，按原始顺序排列。
@@ -1349,6 +1363,11 @@ impl AppView {
     }
 
     fn poll_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.engine.web_tick();
+            self.poll_web_midi_imports(cx);
+        }
         self.ensure_channel_controls(window, cx);
         let mut redraw = false;
         let snapshot = self.engine.snapshot();
@@ -1459,6 +1478,112 @@ impl AppView {
         if redraw || self.snapshot.status == EngineStatus::Playing {
             cx.notify();
         }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn poll_web_midi_imports(&mut self, cx: &mut Context<Self>) {
+        let files = crate::web::take_pending_midi_imports();
+        if !files.is_empty() {
+            self.import_web_midi_files(files, cx);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn import_web_midi_files(
+        &mut self,
+        files: Vec<(String, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut added = Vec::new();
+        let mut errors = Vec::new();
+        for (raw_name, bytes) in files {
+            let name = raw_name
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(raw_name.as_str())
+                .trim()
+                .to_owned();
+            let extension = Path::new(&name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase);
+            if name.is_empty()
+                || !matches!(extension.as_deref(), Some("mid") | Some("midi"))
+            {
+                errors.push(format!(
+                    "{}：不是 MIDI 文件",
+                    if name.is_empty() { "未命名文件" } else { name.as_str() }
+                ));
+                continue;
+            }
+
+            let mut path = format!("Web MIDI/{name}");
+            let mut counter = 2usize;
+            let stem = Path::new(&name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("track")
+                .to_owned();
+            let ext = Path::new(&name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("mid")
+                .to_owned();
+            while self.midi_cache.contains_key(&path) {
+                path = format!("Web MIDI/{stem} ({counter}).{ext}");
+                counter += 1;
+            }
+
+            match MidiFile::from_bytes(&bytes, name.clone()) {
+                Ok(midi) => {
+                    self.midi_cache.insert(path.clone(), Arc::new(midi));
+                    if let Some(playlist) =
+                        self.config.playlists.get_mut(self.config.current_playlist)
+                    {
+                        playlist.add_file(path.clone());
+                    }
+                    added.push(path);
+                }
+                Err(error) => errors.push(format!("{name}：{}", short_error(&error))),
+            }
+        }
+
+        if added.is_empty() {
+            if let Some(error) = errors.first() {
+                self.toast(
+                    ToastKind::Error,
+                    format!("无法导入 MIDI：{error}"),
+                    cx,
+                );
+            }
+            return;
+        }
+
+        let count = added.len();
+        if self.loaded_path.is_none() {
+            let first = added[0].clone();
+            self.load_track(first, false, cx);
+        } else {
+            self.selected_track = self.current_loaded_position();
+        }
+        self.save_config_quiet(cx);
+        if errors.is_empty() {
+            self.toast(
+                ToastKind::Success,
+                format!("已导入 {count} 首 MIDI 曲目"),
+                cx,
+            );
+        } else {
+            self.toast(
+                ToastKind::Warning,
+                format!(
+                    "已导入 {count} 首，另有 {} 个文件无法读取",
+                    errors.len()
+                ),
+                cx,
+            );
+        }
+        cx.notify();
     }
 
     fn start_online_search(&mut self, cx: &mut Context<Self>) {
@@ -1780,7 +1905,13 @@ impl AppView {
             let first = self
                 .config
                 .current_playlist()
-                .and_then(|playlist| playlist.files.iter().find(|path| Path::new(path).is_file()).cloned());
+                .and_then(|playlist| {
+                    playlist
+                        .files
+                        .iter()
+                        .find(|path| self.track_available(path))
+                        .cloned()
+                });
             if let Some(path) = first {
                 if self.load_track(path, false, cx) {
                     self.engine.play();
@@ -1828,7 +1959,7 @@ impl AppView {
         for index in candidates {
             attempted += 1;
             let path = files[index].clone();
-            if !Path::new(&path).is_file() {
+            if !self.track_available(&path) {
                 continue;
             }
             if self.load_track(path.clone(), false, cx) {
@@ -1981,7 +2112,7 @@ impl AppView {
     pub fn import_midi_files(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
         {
-            self.toast(ToastKind::Warning, "Web 版暂不支持导入本地 MIDI 文件", cx);
+            crate::web::choose_midi_files();
             return;
         }
         #[cfg(not(target_family = "wasm"))]
@@ -2704,7 +2835,7 @@ impl AppView {
             self.ab_a = None;
             self.ab_b = None;
             self.config.last_file = None;
-            if let Some(next) = next.filter(|path| Path::new(path).is_file()) {
+            if let Some(next) = next.filter(|path| self.track_available(path)) {
                 self.load_track(next, false, cx);
             }
         }

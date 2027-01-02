@@ -131,6 +131,8 @@ struct State {
     audition_events: Vec<AuditionEvent>,
     audition_next_idx: usize,
     audition_error: Option<String>,
+    #[cfg(target_family = "wasm")]
+    web_last_tick: Instant,
 }
 
 impl State {
@@ -160,6 +162,8 @@ impl State {
             audition_events: Vec::new(),
             audition_next_idx: 0,
             audition_error: None,
+            #[cfg(target_family = "wasm")]
+            web_last_tick: Instant::now(),
         }
     }
 }
@@ -450,6 +454,132 @@ impl Engine {
             loaded_name: state.midi.as_ref().map(|midi| midi.name.clone()),
             audition: state.audition,
             audition_error: state.audition_error.clone(),
+        }
+    }
+
+    /// Advances the single-threaded Web playback clock once.
+    ///
+    /// Desktop builds use a dedicated worker thread; browsers have no such
+    /// thread in this WASM build, so the UI's 33 ms poll drives the same state
+    /// machine here. The shared play/pause/seek/speed/AB/completion semantics
+    /// remain intact. Audition events go to the browser WebAudio bridge, while
+    /// ordinary mode deliberately sends no OS keyboard input.
+    #[cfg(target_family = "wasm")]
+    pub fn web_tick(&self) {
+        let mut state = self.lock();
+        if !state.running {
+            return;
+        }
+        let now = Instant::now();
+
+        if state.release_pending {
+            state.release_pending = false;
+            state.active_keys.clear();
+            state.web_last_tick = now;
+            crate::web::web_audio_reset();
+        }
+
+        if state.plan_dirty {
+            rebuild_plan(&mut state);
+            state.plan_dirty = false;
+            state.web_last_tick = now;
+        }
+
+        if state.seek_requested {
+            state.seek_requested = false;
+            state.next_event_idx = lower_bound(&state.events, state.current_time);
+            state.audition_next_idx =
+                lower_bound_audition(&state.audition_events, state.current_time);
+            state.web_last_tick = now;
+        }
+
+        if state.status == EngineStatus::Scheduled {
+            let Some(schedule) = state.schedule.as_ref() else {
+                state.status = EngineStatus::Idle;
+                state.web_last_tick = now;
+                return;
+            };
+            if NtpClock::global().now_unix_ms() < schedule.effective_target_unix_ms {
+                state.web_last_tick = now;
+                return;
+            }
+            state.schedule = None;
+            state.status = EngineStatus::Playing;
+            state.current_time = 0.0;
+            state.next_event_idx = 0;
+            state.audition_next_idx = 0;
+            state.web_last_tick = now;
+        }
+
+        if state.status != EngineStatus::Playing {
+            state.web_last_tick = now;
+            return;
+        }
+
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(state.web_last_tick).as_secs_f64();
+        state.web_last_tick = now;
+        state.current_time += dt * state.speed;
+
+        if let (Some(a), Some(b)) = (state.loop_a, state.loop_b) {
+            if b > a && state.current_time >= b {
+                state.current_time = a;
+                state.next_event_idx = lower_bound(&state.events, a);
+                state.audition_next_idx = lower_bound_audition(&state.audition_events, a);
+                state.release_pending = true;
+                return;
+            }
+        }
+
+        if state.audition {
+            while state.audition_next_idx < state.audition_events.len() {
+                let event = state.audition_events[state.audition_next_idx];
+                if event.time > state.current_time {
+                    break;
+                }
+                crate::web::web_audio_event(
+                    event.is_on,
+                    event.pitch,
+                    event.channel,
+                    event.velocity,
+                    event.program,
+                );
+                state.audition_next_idx += 1;
+            }
+        } else {
+            // Browser builds cannot inject keyboard input into another app,
+            // but keep the active-key accounting consistent for the snapshot.
+            while state.next_event_idx < state.events.len() {
+                let event = state.events[state.next_event_idx];
+                if event.time > state.current_time {
+                    break;
+                }
+                if event.is_on {
+                    *state
+                        .active_keys
+                        .entry((event.mapping.vk, event.target_hwnd))
+                        .or_insert(0) += 1;
+                } else if let Some(count) = state
+                    .active_keys
+                    .get_mut(&(event.mapping.vk, event.target_hwnd))
+                {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        state
+                            .active_keys
+                            .remove(&(event.mapping.vk, event.target_hwnd));
+                    }
+                }
+                state.next_event_idx += 1;
+            }
+        }
+
+        if state.duration > 0.0 && state.current_time >= state.duration {
+            state.current_time = state.duration;
+            state.status = EngineStatus::Idle;
+            state.completion_seq = state.completion_seq.wrapping_add(1);
+            state.release_pending = true;
+            crate::web::web_audio_reset();
         }
     }
 

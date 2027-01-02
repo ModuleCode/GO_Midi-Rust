@@ -13,8 +13,54 @@ use crate::app::AppView;
 use crate::core::config::ConfigStore;
 use crate::theme::apply_theme;
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = __goMidiChooseMidiFiles)]
+    fn js_choose_midi_files();
+
+    #[wasm_bindgen(js_name = __goMidiAudioEvent)]
+    fn js_audio_event(is_on: bool, pitch: u8, channel: u8, velocity: u8, program: u8);
+
+    #[wasm_bindgen(js_name = __goMidiAudioReset)]
+    fn js_audio_reset();
+}
+
 thread_local! {
     static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
+    static PENDING_MIDI_IMPORTS: RefCell<Vec<(String, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Opens the browser's file picker for MIDI files. The picker callback in
+/// `web/main.js` sends the chosen file's bytes back via `enqueueMidiImport`.
+pub(crate) fn choose_midi_files() {
+    js_choose_midi_files();
+}
+
+pub(crate) fn web_audio_event(
+    is_on: bool,
+    pitch: u8,
+    channel: u8,
+    velocity: u8,
+    program: u8,
+) {
+    js_audio_event(is_on, pitch, channel, velocity, program);
+}
+
+pub(crate) fn web_audio_reset() {
+    js_audio_reset();
+}
+
+pub(crate) fn take_pending_midi_imports() -> Vec<(String, Vec<u8>)> {
+    PENDING_MIDI_IMPORTS.with(|pending| pending.borrow_mut().split_off(0))
+}
+
+/// Called by `web/main.js` after `File.arrayBuffer()` resolves. Files stay
+/// queued until the next 33 ms UI poll parses them into playlist entries.
+#[wasm_bindgen(js_name = enqueueMidiImport)]
+pub fn enqueue_midi_import(name: &str, data: &[u8]) {
+    PENDING_MIDI_IMPORTS.with(|pending| {
+        pending.borrow_mut().push((name.to_owned(), data.to_vec()));
+    });
 }
 
 // GPUI Kit's default Web `Assets` fetches SVGs asynchronously with reqwest.

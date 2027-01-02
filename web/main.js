@@ -51,6 +51,126 @@ function correctDevicePixelContentBoxSize() {
   });
 }
 
+// Browser-side MIDI import bridge. Rust calls __goMidiChooseMidiFiles from the
+// Import button; the hidden input gives us the browser-native file picker.
+// Bytes are then handed to the WASM queue and parsed on the next UI poll.
+function installMidiImportBridge(wasm) {
+  globalThis.__goMidiChooseMidiFiles = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = ".mid,.midi,audio/midi,audio/x-midi";
+    input.style.display = "none";
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      input.remove();
+    };
+    input.addEventListener("cancel", cleanup);
+    input.addEventListener("change", async () => {
+      const files = Array.from(input.files ?? []);
+      cleanup();
+      for (const file of files) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          wasm.enqueueMidiImport(file.name, bytes);
+        } catch (error) {
+          console.error("GO_MIDI! Web failed to read MIDI file:", file.name, error);
+        }
+      }
+    });
+    document.body.appendChild(input);
+    input.click();
+  };
+}
+
+// A small WebAudio suffix for the shared audition mode. Each MIDI note feeds a
+// short envelope on a browser oscillator; desktop still uses Windows MIDI.
+let audioContext = null;
+let audioMaster = null;
+let audioUnavailable = false;
+const activeVoices = new Map();
+
+function getAudioContext() {
+  if (audioContext || audioUnavailable) return audioContext;
+  const AudioContextClass = window.AudioContext ?? window.webkitAudioContext;
+  if (!AudioContextClass) {
+    audioUnavailable = true;
+    return null;
+  }
+  try {
+    audioContext = new AudioContextClass();
+    audioMaster = audioContext.createGain();
+    audioMaster.gain.value = 0.35;
+    audioMaster.connect(audioContext.destination);
+  } catch (error) {
+    audioUnavailable = true;
+    audioContext = null;
+    console.warn("GO_MIDI! WebAudio unavailable:", error);
+  }
+  return audioContext;
+}
+
+function unlockAudio() {
+  const context = getAudioContext();
+  if (context?.state === "suspended") {
+    context.resume().catch(() => {});
+  }
+}
+
+function installAudioBridge() {
+  globalThis.__goMidiAudioEvent = (isOn, pitch, channel, velocity, program) => {
+    const context = getAudioContext();
+    if (!context || !audioMaster) return;
+    const key = `${channel}:${pitch}`;
+    if (!isOn) {
+      const voices = activeVoices.get(key);
+      const voice = voices?.shift();
+      if (!voice) return;
+      if (voices.length === 0) activeVoices.delete(key);
+      const now = context.currentTime;
+      voice.gain.gain.cancelScheduledValues(now);
+      voice.gain.gain.setTargetAtTime(0.0001, now, 0.07);
+      setTimeout(() => {
+        try {
+          voice.osc.stop();
+        } catch {}
+        voice.gain.disconnect();
+      }, 450);
+      return;
+    }
+
+    const now = context.currentTime;
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    const peak = Math.max(0.02, Math.min(0.22, (velocity / 127) * 0.16));
+    osc.type = program >= 32 && program < 40 ? "sawtooth" : "triangle";
+    osc.frequency.value = 440 * 2 ** ((pitch - 69) / 12);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peak, now + 0.012);
+    osc.connect(gain);
+    gain.connect(audioMaster);
+    osc.start(now);
+    const voices = activeVoices.get(key) ?? [];
+    voices.push({ osc, gain });
+    activeVoices.set(key, voices);
+  };
+  globalThis.__goMidiAudioReset = () => {
+    for (const voices of activeVoices.values()) {
+      for (const voice of voices) {
+        try {
+          voice.osc.stop();
+        } catch {}
+        voice.gain.disconnect();
+      }
+    }
+    activeVoices.clear();
+  };
+  window.addEventListener("pointerdown", unlockAudio, { capture: true });
+  window.addEventListener("keydown", unlockAudio, { capture: true });
+}
+
 function showError(error) {
   console.error("GO_MIDI! Web failed to initialize:", error);
   if (!loading) return;
@@ -80,8 +200,10 @@ async function start() {
     throw new Error("不能直接以 file:// 打开 Web 版，请启动本地 HTTP 服务器后访问。");
   }
 
+  installAudioBridge();
   const wasm = await import("./go_midi_rust.js");
   await wasm.default();
+  installMidiImportBridge(wasm);
   wasm.run();
   loading?.remove();
 }

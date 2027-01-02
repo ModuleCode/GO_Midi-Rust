@@ -247,7 +247,7 @@ python scripts/generate_samples.py
 - `samples/星河练习曲.mid`：Format 1，5 个音轨，96→104 BPM，含旋律/和弦/贝斯/打击乐。
 - `samples/晨光即兴曲.mid`：Format 0，单轨，112→120 BPM。
 
-## Web 版（WebAssembly 界面预览）
+## Web 版（WebAssembly）
 
 Web 版使用同一套 GPUI Kit 组件、布局和主题，渲染在浏览器 `<canvas>` 上。产物位于仓库上级目录的 `dist/web/`。
 
@@ -267,7 +267,7 @@ cargo install wasm-bindgen-cli --version 0.2.132 --locked
 powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 ```
 
-Web 版目前是**界面预览**：共享视图、主题与基础交互正常，已用 Edge 159 的 headless WebGL2（SwiftShader）验证 1622×1036 渲染、通道开合和「暂不支持导入本地 MIDI 文件」提示。Windows 输入注入、全局 F12、本地文件对话框、试听、NTP、在线搜索/下载与后台播放线程尚未在浏览器实现，对应操作为安全占位；设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](web/README.md)，截图见 [`docs/preview-web.png`](docs/preview-web.png)。
+Web 版支持**本地 MIDI 导入与真实播放进度**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出、NTP 与在线搜索/下载仍不可用；导入的文件和设置只保存在当前页面内存，刷新后恢复默认。详见 [`web/README.md`](web/README.md)，截图见 [`docs/preview-web.png`](docs/preview-web.png)。
 
 ![GO_MIDI! WebAssembly 版](docs/preview-web.png)
 
@@ -603,6 +603,19 @@ GO_Midi-Rust/（仓库根目录）
 
 - 把 Web 版原来只有 100 字重的 `Noto Sans SC Thin` 换成 Noto Sans SC 的 Regular / Medium / SemiBold / Bold 四个静态字重（400 / 500 / 600 / 700），并由 `src/web.rs` 随 WASM 内嵌。`src/theme.rs` 的 Web 字体族改为 `Noto Sans SC`，GPUI 的字体权重匹配现在会为普通正文、控件标签和弹层标题分别选择真实字面，而不是让所有文字都回退到 Thin。字形覆盖界面文本与常用简体字集；最终 WASM 为 22.07 MB。
 - 重新在 Edge 159 headless WebGL2 下验证 1622×1036 与 1000×740 两个视口：布局完整、无 Noto 字体加载/匹配警告，通道展开与「暂不支持导入本地 MIDI 文件」提示正常。相同分辨率下 1622×1036 截图的深色像素由 9266 增至 13610（约 +47%），正文明显更清晰。`docs/preview-web*.png` 与 `web/README.md` 已同步更新；Windows `cargo test` 仍为 39 项通过。
+
+### 2027-01-02：Web 版支持本地 MIDI 导入与真实播放进度
+
+- **导入**：`src/web.rs` 增加 `enqueueMidiImport(name, bytes)`，`web/main.js` 新增 `__goMidiChooseMidiFiles()` 和一个 `multiple` 的浏览器文件输入框（接受 `.mid` / `.midi`）。`AppView::import_midi_files` 点击后打开系统文件选择器，JS 读取 `File.arrayBuffer()` 并放入 WASM 队列；33 ms 的 UI 轮询用 `MidiFile::from_bytes` 解析到 `midi_cache`，再以虚拟路径 `Web MIDI/<文件名>` 加入播放列表。非 MIDI 文件、超限/失败解析会 toast 提示，不再显示「暂不支持导入本地 MIDI 文件」。
+- **播放**：新增 `Engine::web_tick`，由 `poll_runtime` 每 33 ms 驱动单线程 WASM 状态机，真实推进 `current_time`、进度条、倍速、AB 循环、点击跳转和自然结束（会触发原 `completion_seq` 的播放完成 / 单曲循环 / 列表续播逻辑）。`AppView::track_available` 让 Web 上缓存中的曲目可被上一曲 / 下一曲 / 初始播放识别；`ConfigStore::save` 在 wasm 上 no-op，导入后不再出现「保存配置失败」toast。普通模式仍不会向任何游戏窗口发送按键。
+- **试听**：Web 版「试听模式」改为浏览器 WebAudio 振荡器合成（note on/off、力度包络、音频上下文只允许在用户手势后解锁）；音频上下文在 `main.js` 的页面 pointerdown / keydown 时恢复，断点 seek 与停止会静音所有声部。Windows 版仍使用原来的 Windows MIDI 合成器。
+- **验证**（Edge 159 headless SwiftShader WebGL2，1622×1036 与 1000×740）：通过真实浏览器文件选择器载入 `dist/samples/星河练习曲.mid`，曲目行显示 `00:19 · 184 音符 · 5 音轨`；点击播放约 2.6 秒后时间到 `00:03`，暂停后 1.2 秒截图完全一致；点击进度条约 50% 处跳到 `00:10`，拖到结尾后到 `00:19` 并 toast「播放完成」。开启试听后 1.8 秒内统计到 53 次 WebAudio note on/off 事件，控制台无 JS/WASM 错误。WASM 为 22.37 MB，Windows `cargo test` 仍为 39 passed。
+
+![Web 版导入本地 MIDI 曲目](docs/preview-web-import.png)
+
+![Web 版播放中：进度推进](docs/preview-web-playing.png)
+
+![Web 版 WebAudio 试听模式](docs/preview-web-audition.png)
 
 ## 测试与验证
 

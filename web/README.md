@@ -13,7 +13,7 @@ python -m http.server 4173 --bind 127.0.0.1 --protocol HTTP/1.1 --directory dist
 
 然后访问 <http://127.0.0.1:4173/>。页面会铺满浏览器视口并自适应尺寸，例如 1622×1036 的视口会得到同尺寸的 GPUI 画布。
 
-`--protocol HTTP/1.1` 不能省略：在 Windows 上用 Python 3.12 的默认 HTTP/1.0 模式实测时，浏览器的 `go_midi_rust_bg.wasm` 请求在约 12 MB 处会被重置（`ERR_CONNECTION_RESET`）。HTTP/1.1 模式下已确认 22.07 MB 的 WASM 可完整加载。
+`--protocol HTTP/1.1` 不能省略：在 Windows 上用 Python 3.12 的默认 HTTP/1.0 模式实测时，浏览器的 `go_midi_rust_bg.wasm` 请求在约 12 MB 处会被重置（`ERR_CONNECTION_RESET`）。HTTP/1.1 模式下已确认 22.37 MB 的 WASM 可完整加载。
 
 ## 重新构建
 
@@ -29,14 +29,13 @@ powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 
 ## 当前 Web 能力边界
 
-浏览器版保留共享的 GPUI 控件、列表、播放控制、倍速/音域/延迟/定时与通道设置界面的渲染。桌面专属能力在 Web 上做了安全占位：
+浏览器版与桌面版共享 GPUI 控件、MIDI 解析和规划代码。当前 Web 端可用：
 
-- Windows 窗口枚举、`SendInput` / `PostMessage` 输入注入：不可用（不发送任何按键）
-- 全局 F12 热键：不可用，状态栏会提示
-- 本地文件/键位文件对话框、导出文件：不可用，会显示提示
-- Windows MIDI 合成器试听：不可用
-- NTP 网络校时：不可用，使用浏览器本地时间
-- MidiShow 在线搜索/下载：不可用，会显示提示
-- 后台播放线程：Web 版未启动（单线程 WebAssembly），播放按钮不会实际推进播放进度
+- **导入本地 MIDI**：点击「导入文件」打开浏览器文件选择器，可一次选择多个 `.mid` / `.midi` 文件。文件在本次页面会话的内存中解析，并以虚拟路径 `Web MIDI/<文件名>` 加入播放列表；刷新页面后清空，不会写磁盘。
+- **播放进度**：点击播放后，UI 的 33 ms 轮询调用 `Engine::web_tick` 推进时间、进度条和播放状态，不再依赖后台线程；播放/暂停/继续/停止、点击进度条跳转、倍速、AB 循环、自然结束和列表模式沿用共享引擎逻辑。
+- **试听模式**：开启后通过浏览器 WebAudio 的振荡器合成发声（点击页面后由浏览器解锁音频）；这是简化的合成音色，不等同于 Windows MIDI 合成器。
+- 通道开合、列表搜索过滤、播放列表切换等共享界面可用。
+
+仍不可用：Windows 窗口枚举与 `SendInput` / `PostMessage` 按键注入（不向游戏窗口发送任何按键）、全局 F12 热键、键位导入/导出等其它文件对话框、NTP 网络校时、MidiShow 在线搜索/下载。配置也不会落盘，刷新后播放列表和设置恢复默认。
 
 以上边界都在 Rust 的 `#[cfg(target_family = "wasm")]` 路径或 Web 占位模块中，桌面 Windows 版本的行为与构建不受影响。

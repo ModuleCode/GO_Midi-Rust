@@ -168,6 +168,18 @@ impl AppView {
                 pill("转换失败", col(ROSE_DARK), col(ROSE))
             }
         };
+        let mut header_actions = div().h_flex().items_center().gap_2();
+        if active_step > 0 {
+            header_actions = header_actions.child(
+                Button::new("ai-step-back")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .icon(IconName::ArrowLeft)
+                    .label("上一步")
+                    .on_click(cx.listener(|this, _, _, cx| this.ai_step_back(cx))),
+            );
+        }
+        let header_actions = header_actions.child(status_pill);
         let body = match &self.ai_transcription {
             AiTranscriptionState::Idle => div()
                 .flex()
@@ -196,7 +208,7 @@ impl AppView {
                         .text_color(col(MUTED))
                         .text_align(TextAlign::Center)
                         .child(
-                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。AI 会在本机识别音符，并拆分为主旋律与伴奏两个音轨。",
+                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。MuScriptor 本机后台会识别音符与乐器并生成 MIDI 音轨。",
                         ),
                 )
                 .child(
@@ -218,9 +230,9 @@ impl AppView {
                         .text_align(TextAlign::Center)
                         .child(
                             if cfg!(target_family = "wasm") {
-                                "音频只在浏览器本地解码与识别，不会上传到服务器。首次分析需联网加载 Spotify Basic Pitch 模型。"
+                                "音频只发送到本机 MuScriptor 后台（127.0.0.1:8222），不会发送到外网。请先启动 scripts/start-muscriptor.ps1 并完成模型授权。"
                             } else {
-                                "音频只在本机解码与识别，不会上传到服务器。Windows 版内置 Spotify Basic Pitch 模型，可离线分析。"
+                                "音频只发送到本机 MuScriptor 后台（127.0.0.1:8222）。Windows 版不内置模型；请先启动 scripts/start-muscriptor.ps1 并完成模型授权。"
                             },
                         ),
                 ),
@@ -257,7 +269,7 @@ impl AppView {
                         .text_size(px(11.))
                         .text_color(col(MUTED))
                         .text_align(TextAlign::Center)
-                        .child("确认后点击「开始转换」，AI 会在本机识别音符，并拆分为主旋律与伴奏两个 MIDI 音轨。"),
+                        .child("确认后点击「开始转换」，MuScriptor 会在本机识别乐器与音符并生成 MIDI 音轨。请确保 MuScriptor 后台已启动。"),
                 )
                 .child(
                     div()
@@ -348,9 +360,9 @@ impl AppView {
                             .text_size(px(10.5))
                             .text_color(col(FAINT))
                             .child(if cfg!(target_family = "wasm") {
-                                "正在后台识别旋律，请保持页面打开…"
+                                "MuScriptor 正在本机后台识别，请保持页面打开…"
                             } else {
-                                "正在后台识别旋律，完成后可选择要放入的播放列表…"
+                                "MuScriptor 正在本机后台识别，完成后可选择要放入的播放列表…"
                             }),
                     )
             }
@@ -483,7 +495,7 @@ impl AppView {
                             .text_size(px(10.5))
                             .text_color(col(FAINT))
                             .text_align(TextAlign::Center)
-                            .child("已拆分为 Melody（主旋律）与 Accompaniment（伴奏）两个音轨。Spotify Basic Pitch 本地识别，音频不会上传；结果是实验性转录，可能包含识别误差。"),
+                            .child("由 MuScriptor 在本机进行多乐器识别，可能生成一个或多个乐器音轨。音频仅发送到本机后台；结果是实验性转录，可能包含识别误差。"),
                     )
                     .child(
                         Button::new("ai-upload-another")
@@ -598,7 +610,7 @@ impl AppView {
                                     .child("把歌曲转换成 MIDI 并保存到播放列表"),
                             ),
                     )
-                    .child(status_pill),
+                    .child(header_actions),
             )
             .child(
                 div()

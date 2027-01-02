@@ -3,3 +3,6 @@
 /keymaps/
 /*.log
 /.test-config*/
+/.venv-muscriptor/
+__pycache__/
+*.pyc

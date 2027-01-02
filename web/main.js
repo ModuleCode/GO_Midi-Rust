@@ -180,87 +180,135 @@ function aiMidiNameFromFile(name) {
 }
 
 function installAiBridge(wasm) {
+  const backendUrl = String(
+    globalThis.__GO_MIDI_MUSCRIPTOR_URL || "http://127.0.0.1:8222",
+  ).replace(/\/+$/, "");
+  const clientId =
+    globalThis.crypto?.randomUUID?.() ??
+    `go-midi-web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   let aiBusy = false;
-  let aiWorker = null;
+  let aiAbort = null;
   let aiSelectedFile = null;
+  let aiRun = 0;
   const fail = (message) => {
     aiBusy = false;
     wasm.aiTranscriptionFailed(String(message ?? "AI 识别失败"));
   };
 
+  const decodeBase64 = (text) => {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  };
+
   async function transcribe(file) {
+    const run = ++aiRun;
     aiBusy = true;
     wasm.aiTranscriptionStarted(file.name);
-    wasm.aiTranscriptionProgress(0, "正在读取音频…");
+    wasm.aiTranscriptionProgress(0, "正在上传音频到本机 MuScriptor 后台…");
+    const controller = new AbortController();
+    aiAbort = controller;
     try {
-      const encoded = await file.arrayBuffer();
-      if (encoded.byteLength === 0) throw new Error("音频文件为空");
-      const AudioContextClass = window.AudioContext ?? window.webkitAudioContext;
-      if (!AudioContextClass) throw new Error("当前浏览器不支持音频解码");
-      const decodeContext = new AudioContextClass({ sampleRate: 22050 });
-      let decoded;
+      const form = new FormData();
+      form.append("file", file, file.name);
+      form.append("detect_tempo", "best-effort");
+      let response;
       try {
-        decoded = await decodeContext.decodeAudioData(encoded);
-      } finally {
-        await decodeContext.close?.();
+        response = await fetch(`${backendUrl}/transcribe`, {
+          method: "POST",
+          body: form,
+          signal: controller.signal,
+          headers: { "X-Client-Id": clientId },
+        });
+      } catch (error) {
+        if (run !== aiRun) return;
+        throw new Error(
+          `无法连接本机 MuScriptor 后台（${backendUrl}）。请先运行 scripts\\start-muscriptor.ps1，并确认模型已加载。`,
+        );
       }
-      if (decoded.duration > 600) {
-        throw new Error("音频超过 10 分钟，暂不适合在浏览器内转换");
+      if (run !== aiRun) return;
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        let detail = "";
+        try {
+          const parsed = JSON.parse(body);
+          if (typeof parsed.detail === "string") detail = parsed.detail;
+        } catch {
+          // Non-JSON proxy errors are reported below with their HTTP status.
+        }
+        if (response.status === 413) {
+          throw new Error("音频超过 MuScriptor 后台 15 分钟的处理上限。");
+        }
+        if (response.status === 503) {
+          throw new Error(
+            detail
+              ? `MuScriptor 后台忙碌：${detail}`
+              : "MuScriptor 后台正在处理另一首歌曲，请稍后重试。",
+          );
+        }
+        throw new Error(
+          `MuScriptor 后台返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
+        );
       }
-      let samples;
-      if (decoded.sampleRate === 22050) {
-        samples = new Float32Array(decoded.length);
-        for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
-          const data = decoded.getChannelData(channel);
-          for (let i = 0; i < decoded.length; i++) {
-            samples[i] += data[i] / decoded.numberOfChannels;
+      if (!response.body) {
+        throw new Error("MuScriptor 后台未返回可读取的事件流。");
+      }
+      wasm.aiTranscriptionProgress(0.04, "MuScriptor 正在识别音符与乐器…");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (run !== aiRun) return;
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          for (const line of block.split("\n")) {
+            const trimmed = line.trimStart();
+            if (!trimmed.startsWith("data:")) continue;
+            const payload = trimmed.slice(5).trim();
+            if (!payload) continue;
+            let message;
+            try {
+              message = JSON.parse(payload);
+            } catch {
+              continue;
+            }
+            if (message.type === "progress") {
+              const total = Math.max(1, Number(message.total) || 1);
+              const completed = Math.max(0, Number(message.completed) || 0);
+              if (completed >= total) {
+                wasm.aiTranscriptionProgress(0.92, "正在检测节拍并整理 MIDI…");
+              } else {
+                wasm.aiTranscriptionProgress(
+                  Math.min(0.9, 0.04 + (0.86 * completed) / total),
+                  "MuScriptor 正在识别音符与乐器…",
+                );
+              }
+            } else if (message.type === "transcription_complete") {
+              if (typeof message.data !== "string") {
+                throw new Error("MuScriptor 没有返回 MIDI 数据。");
+              }
+              const bytes = decodeBase64(message.data);
+              aiBusy = false;
+              aiAbort = null;
+              wasm.aiTranscriptionFinished(aiMidiNameFromFile(file.name), bytes);
+              return;
+            }
           }
         }
-      } else {
-        const offline = new OfflineAudioContext(
-          1,
-          Math.max(1, Math.ceil(decoded.duration * 22050)),
-          22050,
-        );
-        const source = offline.createBufferSource();
-        source.buffer = decoded;
-        source.connect(offline.destination);
-        source.start();
-        samples = (await offline.startRendering()).getChannelData(0).slice();
       }
-      wasm.aiTranscriptionProgress(0.04, "正在加载 AI 识别模型…");
-      aiWorker = new Worker(new URL("./ai-transcribe-worker.js", import.meta.url), {
-        type: "module",
-      });
-      aiWorker.onmessage = (event) => {
-        const message = event.data ?? {};
-        if (message.type === "progress") {
-          wasm.aiTranscriptionProgress(
-            Number(message.value) || 0,
-            String(message.stage || "正在识别音符…"),
-          );
-        } else if (message.type === "done") {
-          aiBusy = false;
-          aiWorker?.terminate();
-          aiWorker = null;
-          aiSelectedFile = null;
-          wasm.aiTranscriptionFinished(message.midiName, message.midiBytes);
-        } else if (message.type === "error") {
-          aiWorker?.terminate();
-          aiWorker = null;
-          fail(message.message || "AI 识别失败");
-        }
-      };
-      aiWorker.onerror = (event) => {
-        aiWorker?.terminate();
-        aiWorker = null;
-        fail(event.message || "AI 识别线程发生错误");
-      };
-      aiWorker.postMessage(
-        { type: "transcribe", samples, midiName: aiMidiNameFromFile(file.name) },
-        [samples.buffer],
-      );
+      if (run !== aiRun) return;
+      throw new Error("MuScriptor 后台在返回 MIDI 前中断了响应。");
     } catch (error) {
+      if (run !== aiRun) return;
+      if (aiAbort === controller) aiAbort = null;
       fail(error?.message ?? error);
     }
   }
@@ -269,7 +317,7 @@ function installAiBridge(wasm) {
     if (aiBusy) return;
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".mp3,.wav,.ogg,.flac,.m4a,.aac,audio/*";
+    input.accept = ".mp3,.wav,.ogg,.flac,.m4a,.aac,.aiff,.aif,.caf,audio/*";
     input.style.display = "none";
     let cleaned = false;
     const cleanup = () => {
@@ -293,6 +341,14 @@ function installAiBridge(wasm) {
   globalThis.__goMidiStartAiTranscription = () => {
     if (aiBusy || !aiSelectedFile) return;
     void transcribe(aiSelectedFile);
+  };
+
+  globalThis.__goMidiCancelAiTranscription = () => {
+    aiRun += 1;
+    aiAbort?.abort();
+    aiAbort = null;
+    aiBusy = false;
+    aiSelectedFile = null;
   };
 }
 

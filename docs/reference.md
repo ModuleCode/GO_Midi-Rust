@@ -46,16 +46,18 @@
 
 1. **上传文件**：点击「上传文件」选择音频。上传完成后只记录所选文件，不自动开始转换。
 2. **开始转换**：选中文件后进入第二步，显示文件名以及「开始转换」「重新上传」按钮；点击「开始转换」后模型识别音符并实时显示进度。失败时保留文件，可「重新开始转换」或「重新选择文件」。
-3. **修改与调整**：生成 MIDI 后进入第三步的类似 DAW 的修改界面：左侧是按音轨着色的钢琴卷帘（动态音高行、小节线、播放头），顶部有「播放 / 暂停」「跟随播放头」和时间读数；右侧「乐器」列出 Melody / Accompaniment 音符数及行尾的 **S**（独奏：只播放该乐器）与静音按钮（取消/静音当前乐器），鼠标悬停在某个乐器行时其它音轨的音符会淡化。点击播放使用独立的试听 `Engine` 发声：Windows 通过内置 GS Wavetable Synth，Web 通过 WebAudio；播放中切换 S / 静音会在当前播放头位置重新加载过滤后的音轨，计时继续。`Engine` 的试听路径与主演奏引擎分开，不会向游戏窗口发送按键。
+3. **修改与调整**：生成 MIDI 后进入第三步的类似 DAW 的修改界面：左侧是按音轨着色的钢琴卷帘（动态音高行、小节线、播放头），顶部有「播放 / 暂停」「跟随播放头」和时间读数；右侧「乐器」列出 MuScriptor 返回的每条乐器音轨及其音符数，以及行尾的 **S**（独奏：只播放该乐器）与静音按钮（取消/静音当前乐器），鼠标悬停在某个乐器行时其它音轨的音符会淡化。点击播放使用独立的试听 `Engine` 发声：Windows 通过内置 GS Wavetable Synth，Web 通过 WebAudio；播放中切换 S / 静音会在当前播放头位置重新加载过滤后的音轨，计时继续。`Engine` 的试听路径与主演奏引擎分开，不会向游戏窗口发送按键。
     「速度与小节」可在跟随演奏 / 固定速度间切换，并以 −2 / +2 / ×2 调整 BPM，拍号下拉提供 4/4、3/4、2/4、6/8，另有回到开头和恢复默认；「跟随演奏」和「固定速度」两个按钮等宽铺满整行。点击「下一步：选择保存到的列表」时以调整后的 BPM 与拍号重新编码草稿；Web 更新内存草稿，Windows 直接重写该 midishow 文件。
 4. **选择保存到的列表**：点击「选择播放列表」弹出与下载相同的列表菜单：当前列表会立即载入，其它列表只加入。
 
-识别使用 Basic Pitch 的默认阈值（onset 0.5 / frame 0.3 / min note length 5），并将同时发声的最高声部作为主旋律的轻量 skyline 启发式：输出恰好两个乐器音轨 `Melody`（通道 0）与 `Accompaniment`（通道 1），120 BPM、带音轨名；这不是真正的音源分离，复杂混音中可能出现分配误差。
+第 2–4 步的标题右侧均有带左箭头的「上一步」按钮：第 2 步返回第 1 步（选择音频后则回到未选文件；转换中返回会中止当前 HTTP 请求并清空待处理事件，Web 还会 abort fetch；Windows 丢弃该任务结果）；第 3 步返回第 2 步并保留已选音频，可直接再次「开始转换」；第 4 步返回第 3 步，会恢复之前的卷帘、BPM、拍号、S / 静音与播放头状态。所有回退都会停止正在进行的试听。
 
-音频不会上传到服务器，识别结果为实验性转录，可能包含误差；音频最长 10 分钟。
+识别后端已从 Basic Pitch 切换为开源项目 [MuScriptor](https://github.com/muscriptor/muscriptor)（Kyutai × Mirelo）。MuScriptor 是 Python/PyTorch 多乐器模型，不能嵌入 Rust/WASM，因此桌面版与 Web 版现在共用本机 MuScriptor HTTP 后台：`POST /transcribe` 上传音频并接收 `data:` SSE 事件，`progress` 的 `completed/total` 驱动界面进度，`transcription_complete.data` 的 base64 内容就是上游生成的 MIDI；`detect_tempo` 使用 `best-effort`。MuScriptor 输出可能包含多个乐器音轨，音轨名、音符数、S / 静音与钢琴卷帘由原有通用音轨界面直接读取，不再强制拆成 Melody / Accompaniment 两轨。
 
-- **Windows 桌面版**：使用 `basic-pitch-rs 0.2.1`（Apache-2.0，非官方移植）的纯 Rust tract 后端，内置 Spotify Basic Pitch 的 ONNX 模型以离线运行，不需要 Python 或联网；`basic-pitch-cli` 的 symphonia / rubato 解码并重采样到 22.05 kHz 单声道。支持 WAV、AIFF、CAF、FLAC、MP3、Ogg Vorbis、MP4/M4A/MOV（AAC/ALAC）与 Matroska/WebM。解码和逐窗口推理在 `go-midi-ai` 后台线程运行，界面按真实窗口进度更新。生成完成即写入配置文件所在目录（默认即运行目录）的 `midishow/<源文件名> (AI).mid`（重名时追加 ` (2)` 等编号），再等待用户选择播放列表；选中后该路径写入播放列表并可在重启后继续播放。相关代码在 [`src/app/ai_native.rs`](../src/app/ai_native.rs)。
-- **Web 版**：上传时只调用 `aiTranscriptionSelected` 进入第二步，「开始转换」按钮调用 `__goMidiStartAiTranscription` 后才开始在主线程解码，浏览器模块 Worker 运行 Spotify Basic Pitch 并逐帧回报进度，首次分析需联网从 jsDelivr 加载模型；生成的两音轨 MIDI 保存在页面内存的虚拟路径 `AI MIDI/<源文件名> (AI).mid`，刷新后清空。详见 [`web/README.md`](../web/README.md)。
+客户端默认访问 `http://127.0.0.1:8222`。桌面进程可用 `GO_MIDI_MUSCRIPTOR_URL` 覆盖；浏览器可在加载 `main.js` 前设置 `globalThis.__GO_MIDI_MUSCRIPTOR_URL`。MuScriptor 上游服务本身无 CORS，因此仓库的 [`backend/muscriptor_server.py`](../backend/muscriptor_server.py) 直接复用上游 `TranscriptionModel.load_model` 与 `create_app`，只在 FastAPI app 外加允许本地页面的 CORS 中间件。音频只会发送给本机后台，不会发送到外网；后台单次任务上限为 15 分钟。请先按 [backend/README.md](../backend/README.md) 完成依赖安装、Hugging Face 模型许可（**模型权重 CC BY-NC 4.0，仅限非商业用途**；代码 MIT）与认证，再运行 `scripts/start-muscriptor.ps1`；模型未启动时转换页会显示连接失败提示。
+
+- **Windows 桌面版**：`src/app/ai_native.rs` 在 `go-midi-ai` 后台线程中用阻塞 `reqwest` multipart 上传音频到 `/transcribe`，逐行解析 MuScriptor SSE 并转发进度，解码完成事件并返回 MIDI。Rust 不再包含 Basic Pitch / tract 推理依赖，不需要在客户端内置模型权重。完成后 MIDI 写入配置目录上一层 `midishow/<源文件名> (AI).mid`（默认运行目录，重名时追加 ` (2)` 等编号），等待用户选择播放列表；选中后该路径写入播放列表并可在重启后继续播放。
+- **Web 版**：上传仍只记录 `File` 对象；点击开始后 `main.js` 以 `FormData` POST 到 MuScriptor `/transcribe`，用 `fetch` 的 `ReadableStream` 逐帧解析 JSON SSE，`AbortController` 处理返回操作，完成时把 MIDI base64 转回字节并交由 WASM。页面不再加载模块 Worker、jsDelivr、TensorFlow.js 或 Basic Pitch 模型。生成的 MIDI 保存在页面内存的虚拟路径 `AI MIDI/<源文件名> (AI).mid`，刷新后清空。详见 [`web/README.md`](../web/README.md)。
 
 ## 试听模式（内置 MIDI 播放器）
 
@@ -274,7 +276,7 @@ cargo install wasm-bindgen-cli --version 0.2.132 --locked
 powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 ```
 
-Web 版支持**本地 MIDI 导入、真实播放进度、MidiShow 在线搜索/下载和 AI 音乐转 MIDI**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。切换到「联网内容」可搜索 MidiShow 曲库，下载到所选播放列表并直接载入播放。顶部「AI相关内容」允许上传 MP3 / WAV / OGG / FLAC / M4A 音频，在浏览器 Worker 中以 Spotify Basic Pitch 识别音符并生成 MIDI，完成后通过下拉菜单选择要加入的播放列表。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出与 NTP 仍不可用；导入、下载和 AI 生成的文件及设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](../web/README.md)，截图见 [`docs/preview-web.png`](preview-web.png)。
+Web 版支持**本地 MIDI 导入、真实播放进度、MidiShow 在线搜索/下载和 AI 音乐转 MIDI**：点击「导入文件」可选择 `.mid` / `.midi` 文件，曲目会按实际 MIDI 元信息加入列表；点击播放后时间、进度条与状态按真实时间（乘以倍速）推进，支持暂停/继续/停止、点击进度条跳转、AB 循环和自然结束。打开「试听模式」后，试听事件通过浏览器 WebAudio 振荡器合成发声。切换到「联网内容」可搜索 MidiShow 曲库，下载到所选播放列表并直接载入播放。顶部「AI相关内容」允许上传 MP3 / WAV / OGG / FLAC / M4A 音频，发送到本机 MuScriptor 后台识别音符与乐器，完成后通过下拉菜单选择要加入的播放列表；运行 Web 版前也需先启动 MuScriptor 后台。普通模式只推进界面与状态，不会向游戏窗口发送任何按键。Windows 窗口枚举与按键注入、全局 F12、键位导入/导出与 NTP 仍不可用；导入、下载和 AI 生成的文件及设置不会写入磁盘，刷新后恢复默认。详见 [`web/README.md`](../web/README.md)，截图见 [`docs/preview-web.png`](preview-web.png)。
 
 ![GO_MIDI! WebAssembly 版](preview-web.png)
 
@@ -286,7 +288,8 @@ GO_Midi-Rust/（仓库根目录）
 ├── build.rs                   编译时嵌入图标资源
 ├── app.ico / app.rc           多尺寸应用图标与资源脚本
 ├── assets/                    图标预览资源
-├── web/                       index.html、main.js、AI 转写 Worker、OFL 字体与 Web 说明
+├── backend/                   MuScriptor 本地 HTTP 桥接、依赖与模型许可说明
+├── web/                       index.html、main.js、OFL 字体与 Web 说明
 ├── samples/                   原创示例 MIDI
 ├── scripts/build-web.ps1      wasm32-unknown-unknown + wasm-bindgen 构建脚本
 ├── scripts/generate_samples.py
@@ -298,7 +301,7 @@ GO_Midi-Rust/（仓库根目录）
 │   ├── theme.rs               色板、字体、8px 圆角控件 / 14px 卡片
 │   ├── app/
 │   │   ├── mod.rs             应用状态与交互逻辑（播放列表、通道、定时、AB…）
-│   │   ├── ai_native.rs       Windows 端 Basic Pitch 解码、推理与 MIDI 生成
+│   │   ├── ai_native.rs       Windows 端 MuScriptor HTTP/SSE 客户端
 │   │   ├── online.rs          MidiShow 搜索结果、下载与已下载匹配
 │   │   └── render.rs          单页 GPUI Kit 界面（不依赖页面切换）
 │   └── core/

@@ -389,3 +389,20 @@
 - **悬停淡化与等宽切换**：乐器行使用 stateful `.id(...).on_hover(...)` 更新 `hovered_track`；卷帘给其它音轨音符设置低 opacity（目标音轨保持高亮，静音音轨额外变淡）。「速度与小节」的「跟随演奏 / 固定速度」按钮放入两个 `flex_1` 容器且按钮 `w_full()`，两按钮平均铺满整行。
 - 编译检查：Windows `cargo check`、wasm `cargo check` 通过；全量 `cargo test` 为 **42 passed; 0 failed**。按用户要求，此轮未再执行 Windows / Web 四步界面流程实测。
 - 调整页按钮统一使用更舒展的 Medium 高度：顶部「播放 / 暂停」「跟随播放头」、两个「速度与小节」切换、BPM 的 −2 / +2 / ×2、拍号、回到开头、恢复默认、工具行 S / 静音按钮均从 Small 提升为 Medium；「下一步」保持 Medium。
+
+### 2027-01-03：AI 转 MIDI 第 2–4 步支持「上一步」
+
+- AI Tab 顶部右侧、状态标签之前新增带左箭头的「上一步」按钮（`ai-step-back`），只在 `active_step > 0` 的三步显示。点击调用 `AppView::ai_step_back` 按当前状态回退。
+- **第 2 步 → 第 1 步**：`Selected` / `Failed` 直接回到 `Idle`；`Working` 返回时放弃当前转换并清空待处理事件。Windows 丢弃 `ai_native_rx` 与源路径，旧工作线程的结果不会再写入界面；Web 调用 `__goMidiCancelAiTranscription` 中止当前 `fetch`、清空 `aiSelectedFile`，并递增 `aiRun` 令牌，旧转写流程在 await 之后检测到令牌不匹配即退出。Rust 侧同时清空 `take_web_ai_events()` 防止已入队事件恢复状态。
+- **第 3 步 → 第 2 步**：停止试听并回到 `Selected { source_name }`（可再次点击「开始转换」），清除当前 editor；Windows 保留 `ai_native_source_path`，Web 转写完成后不再丢弃 `aiSelectedFile`，因此返回后可重新转换同一音频。
+- **第 4 步 → 第 3 步**：确认时不再清空 `ai_edit`，回到 `Adjusting` 会恢复刚才的钢琴卷帘、原检测 BPM、已调 BPM/拍号、S/静音与播放头状态；`Adjusting` 新增 `added_to` 以在回退并再次确认时保留之前已加入的列表提示。若状态缺失则可从 `midi_cache` 重建 editor。`set_ai_adjustment_bpm` 的时值缩放改为以当前草稿 `midi.bpm` 为基准，确保确认后返回再次调 BPM 不会重复缩放。
+- 回退时统一 `stop_ai_preview_playback`，不会遗留预览声音。Windows / wasm `cargo check` 与全量 `cargo test`（42 passed）通过；按要求不做四步界面实测。
+
+### 2027-01-03：转 MIDI 后端切换为 MuScriptor
+
+- **后端替换**：AI 转 MIDI 不再使用 Spotify Basic Pitch。识别由开源 [MuScriptor](https://github.com/muscriptor/muscriptor)（Kyutai × Mirelo，仓库 commit `2d8f328`，PyPI 0.4.0）完成；它是 Python/PyTorch 多乐器模型，因此桌面版与 Web 版都改为通过本机 MuScriptor HTTP 服务识别。移除 `basic-pitch-rs` / `basic-pitch-cli` 的 Cargo 依赖与旧 native 推理代码；新增 `base64` 依赖并给 `reqwest` 开启 `multipart`。
+- **本地后台**：新增 `backend/muscriptor_server.py`，直接调用上游 `TranscriptionModel.load_model` 与 `create_app` 生成上游 FastAPI app，再套一层 `CORSMiddleware`（默认 `allow_origins=["*"]`）供浏览器访问；默认模型 `small`，支持 `--model`、`--device`、`--dtype`、`--port`。新增 `scripts/start-muscriptor.ps1`：首次运行在 `.venv-muscriptor` 安装 CPU PyTorch（`-TorchIndexUrl` 可换 CUDA 源）与 `muscriptor==0.4.0`，随后启动 `127.0.0.1:8222`；新增 `backend/requirements.txt` 和 `backend/README.md`。上游代码 MIT；模型权重为 Hugging Face gated 的 CC BY-NC 4.0，需要用户本人接受许可并设置 `HF_TOKEN`，脚本只提示、不绕过许可。
+- **Windows 客户端**：重写 `src/app/ai_native.rs`。`go-midi-ai` 线程用阻塞 `reqwest` 的 multipart POST 上传音频到 `{GO_MIDI_MUSCRIPTOR_URL:-http://127.0.0.1:8222}/transcribe`（`detect_tempo=best-effort`，带稳定 `X-Client-Id`），逐行解析 MuScriptor SSE：`progress` 的 `completed/total` 映射到进度条，忽略音符流事件，`transcription_complete.data` base64 解码出完整 MIDI 后发送 `NativeAiEvent::Done`。连接失败、HTTP 503/413 等会转换成面向用户的错误提示。新增两个 Rust 单元测试覆盖进度转发和 MIDI base64 解码。
+- **Web 客户端**：`web/main.js` 的 `transcribe` 改为 `fetch` POST `/transcribe` + `ReadableStream` SSE 解析，`AbortController` 响应「上一步」/取消；`transcription_complete` 的 base64 转为 Uint8Array 交给 `aiTranscriptionFinished`。默认后台地址 `http://127.0.0.1:8222`，可用 `globalThis.__GO_MIDI_MUSCRIPTOR_URL` 覆盖。删除 `web/ai-transcribe-worker.js` 并从 `scripts/build-web.ps1` 去掉拷贝；页面不再加载 jsDelivr / TensorFlow.js / Basic Pitch。保留浏览器上一步的 `aiRun` 令牌与 `aiSelectedFile` 保留逻辑，`aiWorker` 替换为 `aiAbort`。
+- **行为与文案**：MuScriptor 可能输出多个乐器音轨，移除 Basic Pitch 时代强制拆成 Melody / Accompaniment 两轨的文案与推理。两步浏览器/桌面程序都会自动适配 `midi.tracks` 数量；第三步乐器列表、S / 静音、悬停淡化与试听直接作用于 MuScriptor 输出的音轨。UI、README、reference、web README 改为 MuScriptor 架构与本机后台说明，音频只发送到 localhost（最长 15 分钟，上游限制）。
+- **准备与检查**：在隔离的 `.research/muscriptor-venv` 已安装 `muscriptor 0.4.0` + CPU `torch 2.16.0+cpu`，`muscriptor.server` 导入通过；`backend/muscriptor_server.py` 通过 `py_compile`。此时环境没有 `HF_TOKEN`/模型许可，因此没有下载权重或执行实际模型推理。`cargo check`（Windows/wasm）、Node 对 `web/main.js` 的模块语法检查与全量 `cargo test` 通过（42 passed; 0 failed）。按之前要求未做端到端界面实测。

@@ -73,6 +73,7 @@ pub(crate) enum AiTranscriptionState {
         midi_path: String,
         note_count: usize,
         duration: f64,
+        added_to: Option<String>,
     },
     Ready {
         source_name: String,
@@ -1661,6 +1662,64 @@ impl AppView {
         }
     }
 
+    fn ai_step_back(&mut self, cx: &mut Context<Self>) {
+        match self.ai_transcription.clone() {
+            AiTranscriptionState::Idle => {}
+            AiTranscriptionState::Selected { .. }
+            | AiTranscriptionState::Working { .. }
+            | AiTranscriptionState::Failed { .. } => {
+                self.stop_ai_preview_playback();
+                #[cfg(target_family = "wasm")]
+                {
+                    crate::web::cancel_ai_transcription();
+                    let _ = crate::web::take_web_ai_events();
+                }
+                self.ai_native_rx = None;
+                self.ai_native_source_path = None;
+                self.ai_edit = None;
+                self.ai_transcription = AiTranscriptionState::Idle;
+                cx.notify();
+            }
+            AiTranscriptionState::Adjusting { source_name, .. } => {
+                self.stop_ai_preview_playback();
+                self.ai_edit = None;
+                self.ai_transcription = AiTranscriptionState::Selected { source_name };
+                cx.notify();
+            }
+            AiTranscriptionState::Ready {
+                source_name,
+                midi_name,
+                midi_path,
+                note_count,
+                duration,
+                added_to,
+            } => {
+                self.stop_ai_preview_playback();
+                if self.ai_edit.is_none() {
+                    let Some(midi) = self.midi_cache.get(&midi_path).cloned() else {
+                        self.toast(ToastKind::Error, "找不到待调整的 MIDI 草稿", cx);
+                        return;
+                    };
+                    self.ai_edit = Some(ai_editor::AiEditorState::new(
+                        midi_path.clone(),
+                        midi.bpm,
+                        midi.time_signature,
+                        midi.tracks.len(),
+                    ));
+                }
+                self.ai_transcription = AiTranscriptionState::Adjusting {
+                    source_name,
+                    midi_name,
+                    midi_path,
+                    note_count,
+                    duration,
+                    added_to,
+                };
+                cx.notify();
+            }
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn choose_native_ai_song(&mut self, cx: &mut Context<Self>) {
         // Async file dialog: a blocking Windows file picker would run a nested message
@@ -1847,6 +1906,7 @@ impl AppView {
                     midi_path,
                     note_count,
                     duration,
+                    added_to: None,
                 };
                 self.toast(
                     ToastKind::Success,

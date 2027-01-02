@@ -29,6 +29,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = __goMidiStartAiTranscription)]
     fn js_start_ai_transcription();
+
+    #[wasm_bindgen(js_name = __goMidiCancelAiTranscription)]
+    fn js_cancel_ai_transcription();
 }
 
 #[derive(Debug)]
@@ -72,6 +75,10 @@ pub(crate) fn choose_ai_song() {
 
 pub(crate) fn start_ai_transcription() {
     js_start_ai_transcription();
+}
+
+pub(crate) fn cancel_ai_transcription() {
+    js_cancel_ai_transcription();
 }
 
 pub(crate) fn take_web_ai_events() -> Vec<WebAiEvent> {

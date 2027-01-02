@@ -1,0 +1,3 @@
+# MuScriptor is MIT-licensed. Its model weights are gated on Hugging Face and
+# released under CC BY-NC 4.0; accept the model license and authenticate first.
+muscriptor==0.4.0

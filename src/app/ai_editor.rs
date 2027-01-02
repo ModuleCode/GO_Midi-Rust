@@ -427,7 +427,13 @@ impl AppView {
         let Some(editor) = self.ai_edit.as_mut() else {
             return;
         };
-        let original_bpm = editor.original_bpm;
+        // `midi_cache` is the current encoded draft: after one confirmation its
+        // tempo is already the edited value, so scale from the draft's own BPM.
+        let base_bpm = self
+            .midi_cache
+            .get(&editor.midi_path)
+            .map(|midi| midi.bpm)
+            .unwrap_or(editor.original_bpm);
         let previous_bpm = editor.bpm.max(40.0);
         let next_bpm = next_bpm.clamp(40.0, 240.0);
         editor.bpm = next_bpm;
@@ -439,7 +445,7 @@ impl AppView {
             .get(&editor.midi_path)
             .map(|midi| midi.length)
             .unwrap_or(0.0);
-        let duration = original_duration * original_bpm / next_bpm;
+        let duration = original_duration * base_bpm / next_bpm;
         editor.playhead = (editor.playhead * previous_bpm / next_bpm).clamp(0.0, duration);
         cx.notify();
     }
@@ -480,13 +486,19 @@ impl AppView {
         let Some(editor) = self.ai_edit.clone() else {
             return;
         };
-        let (source_name, midi_name, midi_path) = match &self.ai_transcription {
+        let (source_name, midi_name, midi_path, added_to) = match &self.ai_transcription {
             AiTranscriptionState::Adjusting {
                 source_name,
                 midi_name,
                 midi_path,
+                added_to,
                 ..
-            } => (source_name.clone(), midi_name.clone(), midi_path.clone()),
+            } => (
+                source_name.clone(),
+                midi_name.clone(),
+                midi_path.clone(),
+                added_to.clone(),
+            ),
             _ => return,
         };
         let Some(midi) = self.midi_cache.get(&midi_path).cloned() else {
@@ -523,9 +535,8 @@ impl AppView {
             midi_path,
             note_count,
             duration,
-            added_to: None,
+            added_to,
         };
-        self.ai_edit = None;
         cx.notify();
     }
 

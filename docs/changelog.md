@@ -488,3 +488,10 @@
 - **可编辑配置**：新增 `set_play_mode` 保存并提示；默认播放模式用 5 项 segmented ToggleGroup（`PlayMode::ALL`），默认倍速用 0.5/1.0/1.5/2.0× ToggleGroup（复用 `set_speed_preset`），和弦分解 Toggle 复用 `toggle_decompose`，延迟补偿 −10/+10/清零复用 `adjust_latency`，目标音域最低/最高 −/+ 复用 `adjust_pitch_min` / `adjust_pitch_max`（立即 `engine.set_options`）。AI 默认设备/模型用独立 id 的 CPU/GPU 与 small/medium/large ToggleGroup，调用既有 `set_ai_device` / `set_ai_model_size`。所有修改即时写入配置。
 - **配置管理**：显示 `config_store.path` 并可「打开配置文件夹」（复用 `open_config_folder`）。新增 `reset_settings_to_defaults`：重置播放模式、和弦分解、倍速、延迟补偿、音域、AI 设备/模型为 `AppConfig::default()`，同步 `engine.set_options` / `engine.set_speed` / `speed_slider` / `speed_input` / `latency_input` 后保存并 Toast；播放列表、键位、窗口尺寸、MIDI 文件与 AI 生成来源标记保持不变。
 - **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` **45 passed; 0 failed**。未构建 Web 端，未做界面截图实测。
+
+### 2027-01-03：联网 MIDI 下载失败时右上角弹出错误 Alert
+
+- **状态与入口**：`AppView` 新增 `download_alert: Option<String>`。`show_download_error(detail, cx)` 设置 `下载失败：{detail}`，同时保留底部状态栏 Toast；`start_online_download` 每次开始新下载前清除旧告警。`render_root` 末尾渲染 `render_download_alert`：绝对定位 `top: 8px; right: 12px; width: 460px` 并 `occlude()`，覆盖于各 Tab 之上，右侧带关闭按钮，点击后 `download_alert = None`。
+- **样式**：使用 GPUI Kit `Alert::error`（`AlertVariant::Error`、`IconName::CircleX`），沿用主题 danger 色 `#DC2626`，自动生成浅红底、红色细边框及红色文字，和参考图二的错误 Alert 对应。交付给 Alert 的文本直接使用服务端错误详情（如站点积分/额度不足）或网络/解析/中断原因，不吞掉实际原因。
+- **覆盖路径**：native `online::download` 的 `Err(error)`、下载线程 channel `Disconnected`、Web 下载 `Err(error)` 与下载后 MIDI 解析失败均改走 `show_download_error`。搜索失败仍使用原搜索结果内联错误，不冒充下载失败告警；下载成功后的目标播放列表已不存在提示保持原有警告 Toast。
+- **检查**：`cargo check --release --lib` 通过；`cargo test --release --lib` **45 passed; 0 failed**。未做界面截图实测，未构建 Web 端。

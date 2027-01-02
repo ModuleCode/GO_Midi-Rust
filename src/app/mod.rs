@@ -461,6 +461,8 @@ pub struct AppView {
     pub(crate) online_search_rx: Option<Receiver<SearchOutcome>>,
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
+    /// Persistent top-right error alert for the last failed online download.
+    pub(crate) download_alert: Option<String>,
     pub(crate) ai_transcription: AiTranscriptionState,
     pub(crate) ai_edit: Option<ai_editor::AiEditorState>,
     pub(crate) ai_preview_engine: Option<Arc<Engine>>,
@@ -1003,6 +1005,7 @@ impl AppView {
             online_search_rx: None,
             online_downloading_id: None,
             online_download_rx: None,
+            download_alert: None,
             ai_transcription: AiTranscriptionState::Idle,
             ai_edit: None,
             ai_preview_engine: None,
@@ -2306,6 +2309,7 @@ impl AppView {
         if self.online_downloading_id.is_some() {
             return;
         }
+        self.download_alert = None;
         #[cfg(target_family = "wasm")]
         {
             let Some(playlist_name) = self
@@ -2383,23 +2387,15 @@ impl AppView {
                                     }
                                 }
                                 Err(error) => {
-                                    this.toast(
-                                        ToastKind::Error,
-                                        format!(
-                                            "下载的 MIDI 无法解析：{}",
-                                            short_error(&error)
-                                        ),
+                                    this.show_download_error(
+                                        format!("MIDI 无法解析：{}", short_error(&error)),
                                         cx,
                                     );
                                 }
                             }
                         }
                         Err(error) => {
-                            this.toast(
-                                ToastKind::Error,
-                                format!("下载失败：{error}"),
-                                cx,
-                            );
+                            this.show_download_error(error, cx);
                         }
                     }
                     cx.notify();
@@ -2537,7 +2533,7 @@ impl AppView {
                             }
                         }
                         Err(error) => {
-                            self.toast(ToastKind::Error, format!("下载失败：{error}"), cx);
+                            self.show_download_error(error, cx);
                         }
                     }
                     changed = true;
@@ -2546,7 +2542,7 @@ impl AppView {
                 Err(TryRecvError::Disconnected) => {
                     self.online_download_rx = None;
                     self.online_downloading_id = None;
-                    self.toast(ToastKind::Error, "下载请求异常中断", cx);
+                    self.show_download_error("下载请求异常中断", cx);
                     changed = true;
                 }
             }
@@ -2602,6 +2598,16 @@ impl AppView {
             expires_at: Instant::now() + Duration::from_secs(4),
         });
         cx.notify();
+    }
+
+    fn show_download_error(
+        &mut self,
+        detail: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let message = format!("下载失败：{}", detail.into());
+        self.download_alert = Some(message.clone());
+        self.toast(ToastKind::Error, message, cx);
     }
 
     fn save_config(&mut self, cx: &mut Context<Self>) {

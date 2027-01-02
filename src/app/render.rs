@@ -6,14 +6,13 @@
 
 use super::*;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::Combobox;
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
@@ -1006,20 +1005,6 @@ impl AppView {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_audition_mode(cx))),
             )
-            .child(
-                Switch::new("channels-toggle")
-                    .checked(self.channels_expanded)
-                    .label("展开通道")
-                    .tooltip(if self.channels_expanded {
-                        "当前已展开；关闭可收起通道"
-                    } else {
-                        "打开可展开通道"
-                    })
-                    .on_change(cx.listener(|this, checked, _, cx| {
-                        this.channels_expanded = *checked;
-                        cx.notify();
-                    })),
-            )
             .child(div().flex_1())
             .child(pill(hotkey_text, hotkey_bg, hotkey_fg))
             .child(
@@ -1413,7 +1398,29 @@ impl AppView {
                         } else {
                             this.schedule_from_input(cx)
                         }
-                    }))),
+                    })))
+                    .child(div().flex_1())
+                    .child(
+                        Toggle::new("channels-toggle")
+                            .with_size(Size::Medium)
+                            .checked(self.channels_expanded)
+                            .bg(col(SURFACE_2))
+                            .rounded(px(CONTROL_RADIUS))
+                            .icon(if self.channels_expanded {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .tooltip(if self.channels_expanded {
+                                "收起通道"
+                            } else {
+                                "展开通道"
+                            })
+                            .on_click(cx.listener(|this, checked, _, cx| {
+                                this.channels_expanded = *checked;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 

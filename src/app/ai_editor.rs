@@ -1,0 +1,952 @@
+//! 「修改与调整」Stepper 步骤：钢琴卷帘预览、节拍设置和确认导出。
+
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, Size, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use web_time::Instant;
+
+use super::{AiTranscriptionState, AppView, ToastKind};
+use crate::core::midi::{MidiFile, RawNote};
+use crate::theme::*;
+
+const EDITOR_BG: u32 = 0x13171D;
+const EDITOR_ROW: u32 = 0x181D25;
+const EDITOR_ROW_BLACK: u32 = 0x11151A;
+const EDITOR_GRID: u32 = 0x2A323F;
+const EDITOR_TEXT: u32 = 0xDCE4EF;
+const EDITOR_MUTED: u32 = 0x91A0B5;
+const EDITOR_ACCENT: u32 = 0x2DD4BF;
+const TRACK_COLORS: [u32; 4] = [0xF87171, 0x4ADE80, 0x60A5FA, 0xFB923C];
+
+#[derive(Clone, Debug)]
+pub(crate) struct AiEditorState {
+    pub(crate) midi_path: String,
+    pub(crate) bpm: f64,
+    pub(crate) original_bpm: f64,
+    pub(crate) time_signature: (u8, u32),
+    pub(crate) original_time_signature: (u8, u32),
+    pub(crate) follow_performance: bool,
+    pub(crate) follow_playhead: bool,
+    pub(crate) playhead: f64,
+    pub(crate) playing: bool,
+    pub(crate) play_started_at: Option<Instant>,
+    pub(crate) play_started_position: f64,
+}
+
+impl AiEditorState {
+    pub(crate) fn new(midi_path: String, bpm: f64, time_signature: (u8, u32)) -> Self {
+        Self {
+            midi_path,
+            bpm: bpm.clamp(40.0, 240.0),
+            original_bpm: bpm.clamp(40.0, 240.0),
+            time_signature,
+            original_time_signature: time_signature,
+            follow_performance: false,
+            follow_playhead: true,
+            playhead: 0.0,
+            playing: false,
+            play_started_at: None,
+            play_started_position: 0.0,
+        }
+    }
+}
+
+fn track_color(index: usize) -> u32 {
+    TRACK_COLORS[index % TRACK_COLORS.len()]
+}
+
+fn signature_label((numerator, denominator): (u8, u32)) -> String {
+    format!("{numerator}/{denominator}")
+}
+
+fn push_vlq(bytes: &mut Vec<u8>, mut value: u32) {
+    let mut buffer = [0u8; 5];
+    let mut length = 0;
+    loop {
+        buffer[length] = (value & 0x7f) as u8;
+        length += 1;
+        value >>= 7;
+        if value == 0 {
+            break;
+        }
+    }
+    for index in (0..length).rev() {
+        bytes.push(buffer[index] | if index > 0 { 0x80 } else { 0 });
+    }
+}
+
+struct EditEvent {
+    tick: u32,
+    order: u8,
+    bytes: Vec<u8>,
+}
+
+/// Serialize the parsed AI draft with a new constant tempo and time signature.
+/// The generated file is a simple constant-tempo SMF, so note times in seconds
+/// are converted back to ticks with the current `midi.bpm` before writing.
+fn encode_adjusted_midi(midi: &MidiFile, bpm: f64, time_signature: (u8, u32)) -> Vec<u8> {
+    let bpm = bpm.clamp(40.0, 240.0);
+    let tempo_us = (60_000_000.0 / bpm).round().clamp(1_000.0, 100_000_000.0) as u32;
+    let old_bpm = if midi.bpm > 0.0 { midi.bpm } else { 120.0 };
+    let ticks_per_second = old_bpm * 480.0 / 60.0;
+    let numerator = time_signature.0.max(1);
+    let denominator = time_signature.1.max(1);
+    let denominator_power = denominator.trailing_zeros().min(8) as u8;
+
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    for (track_index, notes) in midi.notes_by_track.iter().enumerate() {
+        let mut events = Vec::new();
+        if track_index == 0 {
+            events.push(EditEvent {
+                tick: 0,
+                order: 0,
+                bytes: vec![0xff, 0x51, 0x03, (tempo_us >> 16) as u8, (tempo_us >> 8) as u8, tempo_us as u8],
+            });
+            events.push(EditEvent {
+                tick: 0,
+                order: 1,
+                bytes: vec![0xff, 0x58, 0x04, numerator, denominator_power, 24, 8],
+            });
+        }
+        let name = midi
+            .tracks
+            .get(track_index)
+            .map(|track| track.display_name(track_index))
+            .unwrap_or_else(|| format!("Track {}", track_index + 1));
+        let mut name_event = vec![0xff, 0x03];
+        push_vlq(&mut name_event, name.len() as u32);
+        name_event.extend_from_slice(name.as_bytes());
+        events.push(EditEvent {
+            tick: 0,
+            order: 2,
+            bytes: name_event,
+        });
+
+        let first_note = notes.first();
+        let channel = first_note.map(|note| note.channel.min(15)).unwrap_or(0);
+        let program = first_note.map(|note| note.program).unwrap_or(0);
+        events.push(EditEvent {
+            tick: 0,
+            order: 3,
+            bytes: vec![0xc0 | channel, program],
+        });
+        for note in notes {
+            let start = (note.start_s.max(0.0) * ticks_per_second).round() as u32;
+            let duration = (note.duration.max(0.0) * ticks_per_second)
+                .round()
+                .max(30.0) as u32;
+            events.push(EditEvent {
+                tick: start,
+                order: 5,
+                bytes: vec![0x90 | channel, note.pitch.min(127), note.velocity.max(1)],
+            });
+            events.push(EditEvent {
+                tick: start.saturating_add(duration),
+                order: 4,
+                bytes: vec![0x80 | channel, note.pitch.min(127), 0],
+            });
+        }
+        let last_tick = events.iter().map(|event| event.tick).max().unwrap_or(0);
+        events.push(EditEvent {
+            tick: last_tick.saturating_add(1),
+            order: 6,
+            bytes: vec![0xff, 0x2f, 0x00],
+        });
+        events.sort_by(|left, right| {
+            left.tick
+                .cmp(&right.tick)
+                .then_with(|| left.order.cmp(&right.order))
+        });
+        let mut track = Vec::new();
+        let mut previous_tick = 0u32;
+        for event in events {
+            push_vlq(&mut track, event.tick - previous_tick);
+            previous_tick = event.tick;
+            track.extend_from_slice(&event.bytes);
+        }
+        chunks.push(track);
+    }
+
+    let mut midi_bytes = Vec::new();
+    midi_bytes.extend_from_slice(b"MThd");
+    midi_bytes.extend_from_slice(&6u32.to_be_bytes());
+    midi_bytes.extend_from_slice(&1u16.to_be_bytes());
+    midi_bytes.extend_from_slice(&(chunks.len() as u16).to_be_bytes());
+    midi_bytes.extend_from_slice(&480u16.to_be_bytes());
+    for track in chunks {
+        midi_bytes.extend_from_slice(b"MTrk");
+        midi_bytes.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        midi_bytes.extend_from_slice(&track);
+    }
+    midi_bytes
+}
+
+impl AppView {
+    pub(crate) fn poll_ai_editor(&mut self) -> bool {
+        let Some(editor) = self.ai_edit.as_ref() else {
+            return false;
+        };
+        if !editor.playing {
+            return false;
+        }
+        let duration = self
+            .midi_cache
+            .get(&editor.midi_path)
+            .map(|midi| midi.length)
+            .unwrap_or(0.0);
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return false;
+        };
+        let started_at = editor.play_started_at.unwrap_or_else(Instant::now);
+        let position = editor.play_started_position + started_at.elapsed().as_secs_f64();
+        if position >= duration {
+            editor.playhead = duration.max(0.0);
+            editor.playing = false;
+            editor.play_started_at = None;
+        } else {
+            editor.playhead = position.max(0.0);
+        }
+        true
+    }
+
+    fn toggle_ai_adjustment_play(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        if editor.playing {
+            editor.playing = false;
+            editor.play_started_at = None;
+        } else {
+            let duration = self
+                .midi_cache
+                .get(&editor.midi_path)
+                .map(|midi| midi.length)
+                .unwrap_or(0.0);
+            if editor.playhead >= duration {
+                editor.playhead = 0.0;
+            }
+            editor.play_started_at = Some(Instant::now());
+            editor.play_started_position = editor.playhead;
+            editor.playing = true;
+        }
+        cx.notify();
+    }
+
+    fn restart_ai_adjustment_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.ai_edit.as_mut() {
+            editor.playhead = 0.0;
+            editor.play_started_position = 0.0;
+            if editor.playing {
+                editor.play_started_at = Some(Instant::now());
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_ai_follow_playhead(&mut self, follow: bool, cx: &mut Context<Self>) {
+        if let Some(editor) = self.ai_edit.as_mut() {
+            editor.follow_playhead = follow;
+        }
+        cx.notify();
+    }
+
+    fn set_ai_follow_performance(&mut self, follow: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        editor.follow_performance = follow;
+        if follow {
+            editor.bpm = editor.original_bpm;
+        }
+        editor.playing = false;
+        editor.play_started_at = None;
+        editor.playhead = 0.0;
+        cx.notify();
+    }
+
+    fn set_ai_adjustment_bpm(&mut self, next_bpm: f64, cx: &mut Context<Self>) {
+        let Some(editor) = self.ai_edit.as_mut() else {
+            return;
+        };
+        let original_bpm = editor.original_bpm;
+        let previous_bpm = editor.bpm.max(40.0);
+        let next_bpm = next_bpm.clamp(40.0, 240.0);
+        editor.bpm = next_bpm;
+        editor.follow_performance = false;
+        editor.playing = false;
+        editor.play_started_at = None;
+        let original_duration = self
+            .midi_cache
+            .get(&editor.midi_path)
+            .map(|midi| midi.length)
+            .unwrap_or(0.0);
+        let duration = original_duration * original_bpm / next_bpm;
+        editor.playhead = (editor.playhead * previous_bpm / next_bpm).clamp(0.0, duration);
+        cx.notify();
+    }
+
+    fn set_ai_adjustment_time_signature(
+        &mut self,
+        time_signature: (u8, u32),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.ai_edit.as_mut() {
+            editor.time_signature = time_signature;
+            editor.playing = false;
+            editor.play_started_at = None;
+            editor.playhead = 0.0;
+        }
+        cx.notify();
+    }
+
+    fn reset_ai_adjustments(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.ai_edit.as_mut() {
+            editor.bpm = editor.original_bpm;
+            editor.time_signature = editor.original_time_signature;
+            editor.follow_performance = false;
+            editor.playing = false;
+            editor.play_started_at = None;
+            editor.playhead = 0.0;
+        }
+        cx.notify();
+    }
+
+    fn confirm_ai_adjustments(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.ai_edit.clone() else {
+            return;
+        };
+        let (source_name, midi_name, midi_path) = match &self.ai_transcription {
+            AiTranscriptionState::Adjusting {
+                source_name,
+                midi_name,
+                midi_path,
+                ..
+            } => (source_name.clone(), midi_name.clone(), midi_path.clone()),
+            _ => return,
+        };
+        let Some(midi) = self.midi_cache.get(&midi_path).cloned() else {
+            self.toast(ToastKind::Error, "找不到待调整的 MIDI 草稿", cx);
+            return;
+        };
+        let bytes = encode_adjusted_midi(&midi, editor.bpm, editor.time_signature);
+        #[cfg(not(target_family = "wasm"))]
+        if let Err(error) = std::fs::write(&midi_path, &bytes) {
+            self.toast(
+                ToastKind::Error,
+                format!("无法写入 midishow：{error}"),
+                cx,
+            );
+            return;
+        }
+        let adjusted = match MidiFile::from_bytes(&bytes, midi_name.clone()) {
+            Ok(parsed) => Arc::new(parsed),
+            Err(error) => {
+                self.toast(
+                    ToastKind::Error,
+                    format!("调整后的 MIDI 无法解析：{}", error),
+                    cx,
+                );
+                return;
+            }
+        };
+        let note_count = adjusted.total_notes;
+        let duration = adjusted.length;
+        self.midi_cache.insert(midi_path.clone(), adjusted);
+        self.ai_transcription = AiTranscriptionState::Ready {
+            source_name,
+            midi_name,
+            midi_path,
+            note_count,
+            duration,
+            added_to: None,
+        };
+        self.ai_edit = None;
+        cx.notify();
+    }
+
+    pub(crate) fn render_ai_adjustment_panel(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let Some(editor) = self.ai_edit.as_ref() else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child("没有待调整的 MIDI 草稿");
+        };
+        let Some(midi) = self.midi_cache.get(&editor.midi_path) else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child("找不到待调整的 MIDI 草稿");
+        };
+        let draft_name = match &self.ai_transcription {
+            AiTranscriptionState::Adjusting { midi_name, .. } => midi_name.clone(),
+            _ => "AI 草稿".to_string(),
+        };
+        let midi = midi.clone();
+        let scale = if editor.bpm > 0.0 {
+            midi.bpm / editor.bpm
+        } else {
+            1.0
+        };
+        let duration = (midi.length * scale).max(0.01);
+        let window_span = if editor.follow_playhead {
+            duration.min(16.0)
+        } else {
+            duration
+        };
+        let window_start = if editor.follow_playhead {
+            (editor.playhead - window_span / 2.0)
+                .clamp(0.0, (duration - window_span).max(0.0))
+        } else {
+            0.0
+        };
+        let window_end = window_start + window_span;
+        let to_fraction = |time: f64| -> f32 {
+            ((time - window_start) / window_span).clamp(0.0, 1.0) as f32
+        };
+
+        let all_notes: Vec<&RawNote> = midi.notes_by_track.iter().flatten().collect();
+        let (mut min_pitch, mut max_pitch) = (127u8, 0u8);
+        for note in &all_notes {
+            min_pitch = min_pitch.min(note.pitch);
+            max_pitch = max_pitch.max(note.pitch);
+        }
+        if all_notes.is_empty() {
+            min_pitch = 48;
+            max_pitch = 72;
+        }
+        let owned_rows = (max_pitch.saturating_sub(min_pitch) + 1) as usize;
+        let rows = owned_rows.clamp(24, 48);
+        let low_pitch = (min_pitch as i32 - ((rows - owned_rows.min(rows)) / 2) as i32).max(0);
+        let high_pitch = low_pitch + rows as i32 - 1;
+        let black_key = |pitch: i32| matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
+
+        let keyboard = div()
+            .w(px(42.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .children((0..rows).map(|row| {
+                let pitch = high_pitch - row as i32;
+                let is_c = pitch.rem_euclid(12) == 0;
+                div()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr_1()
+                    .bg(col(if black_key(pitch) {
+                        EDITOR_ROW_BLACK
+                    } else {
+                        EDITOR_ROW
+                    }))
+                    .when(is_c, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(9.))
+                                .text_color(col(EDITOR_MUTED))
+                                .child(format!("C{}", pitch / 12 - 1)),
+                        )
+                    })
+            }));
+        let row_count = rows as f32;
+        let plot = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .bg(col(EDITOR_BG))
+            .children((0..rows).map(|row| {
+                div()
+                    .w_full()
+                    .flex_1()
+                    .bg(col(if black_key(high_pitch - row as i32) {
+                        EDITOR_ROW_BLACK
+                    } else {
+                        EDITOR_ROW
+                    }))
+            }));
+
+        let bar_seconds = 60.0 / editor.bpm * editor.time_signature.0.max(1) as f64;
+        let first_bar = (window_start / bar_seconds).floor() as usize;
+        let last_bar = (window_end / bar_seconds).ceil() as usize;
+        let max_bars = 160usize;
+        let mut plot = plot;
+        for bar in first_bar..=last_bar.min(first_bar + max_bars) {
+            let time = bar as f64 * bar_seconds;
+            if time < window_start || time > window_end {
+                continue;
+            }
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .left(relative(to_fraction(time)))
+                    .w(px(1.))
+                    .bg(col(EDITOR_GRID).opacity(if bar == 0 { 0.45 } else { 0.8 })),
+            );
+        }
+        for (track_index, notes) in midi.notes_by_track.iter().enumerate() {
+            let color = track_color(track_index);
+            for note in notes {
+                let start = note.start_s * scale;
+                let end = (note.start_s + note.duration) * scale;
+                if end <= window_start || start >= window_end {
+                    continue;
+                }
+                let start_fraction = to_fraction(start.max(window_start));
+                let end_fraction = to_fraction(end.min(window_end));
+                let pitch = note.pitch as i32;
+                if pitch < low_pitch || pitch > high_pitch {
+                    continue;
+                }
+                let top = (high_pitch - pitch) as f32 / row_count;
+                plot = plot.child(
+                    div()
+                        .absolute()
+                        .left(relative(start_fraction))
+                        .top(relative(top))
+                        .w(relative((end_fraction - start_fraction).max(0.004)))
+                        .h(relative((1.0 / row_count) * 0.82))
+                        .rounded(px(2.))
+                        .bg(col(color)),
+                );
+            }
+        }
+        if editor.playhead >= window_start && editor.playhead <= window_end {
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .left(relative(to_fraction(editor.playhead)))
+                    .w(px(2.))
+                    .bg(col(EDITOR_ACCENT)),
+            );
+        }
+
+        let play_button = Button::new("ai-edit-play")
+            .with_size(Size::Small)
+            .shadow_xs()
+            .primary()
+            .icon(if editor.playing {
+                IconName::Pause
+            } else {
+                IconName::Play
+            })
+            .label(if editor.playing { "暂停" } else { "播放" })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_ai_adjustment_play(cx)));
+        let follow_toggle = Toggle::new("ai-edit-follow")
+            .with_size(Size::Small)
+            .checked(editor.follow_playhead)
+            .label("跟随播放头")
+            .on_click(cx.listener(|this, checked, _, cx| {
+                this.set_ai_follow_playhead(*checked, cx)
+            }));
+        let toolbar = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(play_button)
+            .child(follow_toggle)
+            .child(
+                div()
+                    .font_family(if cfg!(target_family = "wasm") {
+                        "JetBrains Mono"
+                    } else {
+                        "Consolas"
+                    })
+                    .text_size(px(11.5))
+                    .text_color(col(MUTED))
+                    .child(format!("{:.1}s / {:.1}s", editor.playhead, duration)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child("修改速度或拍号后，点击下一步保存调整"),
+            );
+
+        let track_rows: Vec<Div> = midi
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(12.))
+                            .rounded(px(3.))
+                            .bg(col(track_color(index))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(col(TEXT_SOFT))
+                            .child(track.display_name(index)),
+                    )
+                    .child(pill(
+                        format!("{} 音符", track.note_count),
+                        col(BLUE_DARK),
+                        col(BLUE),
+                    ))
+            })
+            .collect();
+        let instrument_card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(col(SURFACE))
+            .border_1()
+            .border_color(col(BORDER_SOFT))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(col(TEXT_SOFT))
+                    .child("乐器"),
+            )
+            .children(track_rows);
+
+        let follow_performance_button = if editor.follow_performance {
+            Button::new("ai-edit-follow-performance")
+                .with_size(Size::Small)
+                .primary()
+                .label("跟随演奏")
+        } else {
+            Button::new("ai-edit-follow-performance")
+                .with_size(Size::Small)
+                .label("跟随演奏")
+        }
+        .on_click(cx.listener(|this, _, _, cx| this.set_ai_follow_performance(true, cx)));
+        let fixed_performance_button = if editor.follow_performance {
+            Button::new("ai-edit-fixed-performance")
+                .with_size(Size::Small)
+                .label("固定速度")
+        } else {
+            Button::new("ai-edit-fixed-performance")
+                .with_size(Size::Small)
+                .primary()
+                .label("固定速度")
+        }
+        .on_click(cx.listener(|this, _, _, cx| this.set_ai_follow_performance(false, cx)));
+
+        let bpm_display = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .font_family(if cfg!(target_family = "wasm") {
+                        "JetBrains Mono"
+                    } else {
+                        "Consolas"
+                    })
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(col(TEXT_SOFT))
+                    .child(format!("{:.0}", editor.bpm)),
+            )
+            .child(div().text_size(px(10.5)).text_color(col(MUTED)).child("BPM"));
+        let disabled = editor.follow_performance;
+        let bpm_buttons = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("ai-edit-bpm-minus")
+                    .with_size(Size::Small)
+                    .label("−2")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let bpm = this.ai_edit.as_ref().map(|e| e.bpm).unwrap_or(120.0);
+                        this.set_ai_adjustment_bpm(bpm - 2.0, cx)
+                    })),
+            )
+            .child(
+                Button::new("ai-edit-bpm-plus")
+                    .with_size(Size::Small)
+                    .label("+2")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let bpm = this.ai_edit.as_ref().map(|e| e.bpm).unwrap_or(120.0);
+                        this.set_ai_adjustment_bpm(bpm + 2.0, cx)
+                    })),
+            )
+            .child(
+                Button::new("ai-edit-bpm-double")
+                    .with_size(Size::Small)
+                    .label("×2")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let bpm = this.ai_edit.as_ref().map(|e| e.bpm).unwrap_or(120.0);
+                        this.set_ai_adjustment_bpm(bpm * 2.0, cx)
+                    })),
+            );
+        let selected_signature = editor.time_signature;
+        let signature_view = view.clone();
+        let signature_button = Button::new("ai-edit-signature")
+            .with_size(Size::Small)
+            .label(signature_label(selected_signature))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _window, _cx| {
+                let mut menu = menu.min_w(px(140.));
+                for signature in [(4u8, 4u32), (3, 4), (2, 4), (6, 8)] {
+                    let view = signature_view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(signature_label(signature))
+                            .checked(signature == selected_signature)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.set_ai_adjustment_time_signature(signature, cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        let tempo_card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(col(SURFACE))
+            .border_1()
+            .border_color(col(BORDER_SOFT))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(col(TEXT_SOFT))
+                    .child("速度与小节"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child(format!(
+                        "检测到 {:.1} BPM，{}/{} 拍。修改后会写入导出的 MIDI。",
+                        editor.original_bpm,
+                        editor.original_time_signature.0,
+                        editor.original_time_signature.1
+                    )),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .gap_1()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(col(SURFACE_2))
+                    .p(px(3.))
+                    .child(follow_performance_button)
+                    .child(fixed_performance_button),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(bpm_display)
+                    .child(bpm_buttons),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(11.5)).text_color(col(MUTED)).child("拍号"))
+                    .child(signature_button),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(11.5)).text_color(col(MUTED)).child("播放头"))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(format!("{:.2} s", editor.playhead))
+                            .child(
+                                Button::new("ai-edit-rewind")
+                                    .with_size(Size::Small)
+                                    .label("回到开头")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.restart_ai_adjustment_preview(cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                Button::new("ai-edit-reset")
+                    .with_size(Size::Small)
+                    .label("恢复默认速度与拍号")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.reset_ai_adjustments(cx)),
+                    ),
+            );
+
+        let sidebar = div()
+            .w(px(300.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_shrink_0()
+            .child(instrument_card)
+            .child(tempo_card);
+        let roll = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .rounded(px(CONTROL_RADIUS))
+            .border_1()
+            .border_color(col(EDITOR_GRID))
+            .bg(col(EDITOR_BG))
+            .overflow_hidden()
+            .child(keyboard)
+            .child(plot);
+        let footer = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(10.5))
+                    .text_color(col(MUTED))
+                    .child(format!(
+                        "草稿：{} · {} 个音符 · {} 音轨",
+                        draft_name,
+                        midi.total_notes,
+                        midi.tracks.len()
+                    )),
+            )
+            .child(
+                Button::new("ai-confirm-adjustments")
+                    .with_size(Size::Medium)
+                    .shadow_xs()
+                    .primary()
+                    .icon(IconName::ArrowRight)
+                    .label("下一步：选择保存到的列表")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.confirm_ai_adjustments(cx)),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .flex_col()
+            .gap_2()
+            .rounded(px(CARD_RADIUS))
+            .bg(col(SURFACE))
+            .border_1()
+            .border_color(col(BORDER_SOFT))
+            .p_3()
+            .child(toolbar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .child(roll)
+                    .child(sidebar),
+            )
+            .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_adjusted_midi;
+    use crate::core::midi::{MidiFile, MidiTrack, RawNote};
+
+    #[test]
+    fn adjustment_rewrites_tempo_signature_and_note_duration() {
+        let midi = MidiFile {
+            name: "draft (AI).mid".to_string(),
+            path: None,
+            format: 1,
+            division: 480,
+            length: 1.0,
+            bpm: 120.0,
+            time_signature: (4, 4),
+            tracks: vec![
+                MidiTrack {
+                    name: "Melody".to_string(),
+                    note_count: 1,
+                    channels: vec![0],
+                    min_pitch: Some(60),
+                    max_pitch: Some(60),
+                },
+                MidiTrack {
+                    name: "Accompaniment".to_string(),
+                    note_count: 1,
+                    channels: vec![1],
+                    min_pitch: Some(48),
+                    max_pitch: Some(48),
+                },
+            ],
+            notes_by_track: vec![
+                vec![RawNote {
+                    start_s: 0.0,
+                    duration: 0.5,
+                    pitch: 60,
+                    track_index: 0,
+                    channel: 0,
+                    velocity: 96,
+                    program: 0,
+                }],
+                vec![RawNote {
+                    start_s: 0.5,
+                    duration: 0.5,
+                    pitch: 48,
+                    track_index: 1,
+                    channel: 1,
+                    velocity: 80,
+                    program: 0,
+                }],
+            ],
+            total_notes: 2,
+        };
+
+        let bytes = encode_adjusted_midi(&midi, 90.0, (3, 4));
+        let adjusted = MidiFile::from_bytes(&bytes, "adjusted (AI).mid".to_string())
+            .expect("adjusted MIDI should parse");
+        assert_eq!(adjusted.tracks.len(), 2);
+        assert_eq!(adjusted.tracks[0].name, "Melody");
+        assert_eq!(adjusted.tracks[1].name, "Accompaniment");
+        assert_eq!(adjusted.time_signature, (3, 4));
+        assert!((adjusted.bpm - 90.0).abs() < 0.01);
+        assert!((adjusted.length - 1.0 * 120.0 / 90.0).abs() < 0.01);
+        assert!((adjusted.notes_by_track[0][0].duration - 0.5 * 120.0 / 90.0).abs() < 0.01);
+        assert_eq!(adjusted.notes_by_track[1][0].pitch, 48);
+    }
+}

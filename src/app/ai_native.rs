@@ -10,13 +10,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use basic_pitch::model::{Backend, TractBackend};
-use basic_pitch::{BasicPitch, Posteriorgrams};
+use basic_pitch::{BasicPitch, NoteEvent, Posteriorgrams};
 use basic_pitch_cli::audio::load;
 use basic_pitch_cli::resample::Resampler;
 
 use super::NativeAiEvent;
 
 const MAX_AUDIO_SECONDS: f64 = 600.0;
+const MIDI_PPQ: u16 = 480;
+const MIDI_TICKS_PER_SECOND: f64 = 960.0;
+
+struct MidiEvent {
+    tick: u32,
+    order: u8,
+    bytes: Vec<u8>,
+}
 
 struct ProgressBackend {
     inner: TractBackend,
@@ -54,6 +62,143 @@ fn report(sender: &Sender<NativeAiEvent>, stage: &str, progress: f32) {
         stage: stage.to_string(),
         progress: progress.clamp(0.0, 1.0),
     });
+}
+
+fn push_vlq(bytes: &mut Vec<u8>, mut value: u32) {
+    let mut buffer = [0u8; 5];
+    let mut length = 0;
+    loop {
+        buffer[length] = (value & 0x7f) as u8;
+        length += 1;
+        value >>= 7;
+        if value == 0 {
+            break;
+        }
+    }
+    for index in (0..length).rev() {
+        bytes.push(buffer[index] | if index > 0 { 0x80 } else { 0 });
+    }
+}
+
+/// Keep the highest sounding line as the melody and the remaining notes as the
+/// accompaniment. This is a lightweight skyline heuristic, not source separation.
+fn split_melody_and_accompaniment(
+    notes: &[NoteEvent],
+) -> (Vec<&NoteEvent>, Vec<&NoteEvent>) {
+    let mut ordered: Vec<&NoteEvent> = notes.iter().collect();
+    ordered.sort_by(|left, right| {
+        left.start_s
+            .total_cmp(&right.start_s)
+            .then_with(|| right.pitch.cmp(&left.pitch))
+            .then_with(|| right.duration_s().total_cmp(&left.duration_s()))
+    });
+    let mut melody = Vec::new();
+    let mut accompaniment = Vec::new();
+    let mut melody_end = f64::NEG_INFINITY;
+    let mut melody_pitch = 0u8;
+    for note in ordered {
+        let overlaps = note.start_s < melody_end - 0.06;
+        let higher = !melody.is_empty() && note.pitch > melody_pitch.saturating_add(1);
+        if melody.is_empty() || !overlaps || higher {
+            melody.push(note);
+            melody_end = note.end_s;
+            melody_pitch = note.pitch;
+        } else {
+            accompaniment.push(note);
+        }
+    }
+    (melody, accompaniment)
+}
+
+fn encode_track(
+    name: &str,
+    channel: u8,
+    notes: &[&NoteEvent],
+    include_tempo: bool,
+) -> Vec<u8> {
+    let mut events = Vec::new();
+    if include_tempo {
+        events.push(MidiEvent {
+            tick: 0,
+            order: 0,
+            bytes: vec![0xff, 0x51, 0x03, 0x07, 0xa1, 0x20],
+        });
+    }
+    let mut name_event = vec![0xff, 0x03];
+    push_vlq(&mut name_event, name.len() as u32);
+    name_event.extend_from_slice(name.as_bytes());
+    events.push(MidiEvent {
+        tick: 0,
+        order: 1,
+        bytes: name_event,
+    });
+    events.push(MidiEvent {
+        tick: 0,
+        order: 2,
+        bytes: vec![0xc0 | channel, 0],
+    });
+    for note in notes {
+        let start =
+            (note.start_s.max(0.0) * MIDI_TICKS_PER_SECOND).round() as u32;
+        let duration = ((note.end_s - note.start_s).max(0.0) * MIDI_TICKS_PER_SECOND)
+            .round()
+            .max(30.0) as u32;
+        let pitch = note.pitch.min(127);
+        let velocity = note.velocity().max(1);
+        events.push(MidiEvent {
+            tick: start,
+            order: 4,
+            bytes: vec![0x90 | channel, pitch, velocity],
+        });
+        events.push(MidiEvent {
+            tick: start.saturating_add(duration),
+            order: 3,
+            bytes: vec![0x80 | channel, pitch, 0],
+        });
+    }
+    let last_tick = events.iter().map(|event| event.tick).max().unwrap_or(0);
+    events.push(MidiEvent {
+        tick: last_tick.saturating_add(1),
+        order: 5,
+        bytes: vec![0xff, 0x2f, 0x00],
+    });
+    events.sort_by(|left, right| {
+        left.tick
+            .cmp(&right.tick)
+            .then_with(|| left.order.cmp(&right.order))
+    });
+
+    let mut track = Vec::new();
+    let mut previous_tick = 0u32;
+    for event in events {
+        push_vlq(&mut track, event.tick - previous_tick);
+        previous_tick = event.tick;
+        track.extend_from_slice(&event.bytes);
+    }
+    track
+}
+
+/// Write a Format-1 SMF with exactly two instrument tracks: Melody and
+/// Accompaniment. Tempo metadata lives in the Melody track so the app's track
+/// count is the two audible parts, without a separate conductor track.
+fn notes_to_two_track_midi(notes: &[NoteEvent]) -> Vec<u8> {
+    let (melody, accompaniment) = split_melody_and_accompaniment(notes);
+    let tracks = [
+        encode_track("Melody", 0, &melody, true),
+        encode_track("Accompaniment", 1, &accompaniment, false),
+    ];
+    let mut midi = Vec::new();
+    midi.extend_from_slice(b"MThd");
+    midi.extend_from_slice(&6u32.to_be_bytes());
+    midi.extend_from_slice(&1u16.to_be_bytes());
+    midi.extend_from_slice(&(tracks.len() as u16).to_be_bytes());
+    midi.extend_from_slice(&MIDI_PPQ.to_be_bytes());
+    for track in tracks {
+        midi.extend_from_slice(b"MTrk");
+        midi.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        midi.extend_from_slice(&track);
+    }
+    midi
 }
 
 /// Decode, transcribe, and send the resulting Standard MIDI File on `sender`.
@@ -95,9 +240,7 @@ fn run(
     }
 
     report(sender, "正在生成 MIDI 文件…", 0.98);
-    let bytes = transcription
-        .to_midi(&Default::default())
-        .map_err(|error| format!("生成 MIDI 失败：{error}"))?;
+    let bytes = notes_to_two_track_midi(&transcription.notes);
     let _ = sender.send(NativeAiEvent::Done {
         midi_name: midi_name.to_string(),
         bytes,
@@ -148,6 +291,46 @@ mod tests {
         std::fs::write(path, wav).expect("write test melody");
     }
 
+    fn note(start_s: f64, end_s: f64, pitch: u8) -> NoteEvent {
+        NoteEvent {
+            start_frame: 0,
+            end_frame: 1,
+            start_s,
+            end_s,
+            pitch,
+            amplitude: 0.8,
+            pitch_bends: None,
+        }
+    }
+
+    #[test]
+    fn splits_chord_skyline_into_melody_and_accompaniment() {
+        let notes = [
+            note(0.0, 0.5, 60),
+            note(0.0, 0.5, 64),
+            note(0.0, 0.5, 67),
+            note(0.5, 1.0, 62),
+            note(0.5, 1.0, 65),
+            note(0.5, 1.0, 69),
+        ];
+        let (melody, accompaniment) = split_melody_and_accompaniment(&notes);
+        assert_eq!(
+            melody.iter().map(|event| event.pitch).collect::<Vec<_>>(),
+            vec![67, 69]
+        );
+        assert_eq!(accompaniment.len(), 4);
+
+        let bytes = notes_to_two_track_midi(&notes);
+        let midi = MidiFile::from_bytes(&bytes, "two-tracks (AI).mid".to_string())
+            .expect("valid two-track MIDI");
+        assert_eq!(midi.tracks.len(), 2);
+        assert_eq!(midi.tracks[0].name, "Melody");
+        assert_eq!(midi.tracks[0].note_count, 2);
+        assert_eq!(midi.tracks[1].name, "Accompaniment");
+        assert_eq!(midi.tracks[1].note_count, 4);
+        assert_eq!(midi.total_notes, 6);
+    }
+
     #[test]
     fn transcribes_melody_to_valid_midi() {
         let directory =
@@ -177,6 +360,9 @@ mod tests {
         let (midi_name, bytes) = generated.expect("MIDI result");
         assert_eq!(midi_name, "ai-test-melody (AI).mid");
         let midi = MidiFile::from_bytes(&bytes, midi_name).expect("valid Standard MIDI File");
+        assert_eq!(midi.tracks.len(), 2);
+        assert_eq!(midi.tracks[0].name, "Melody");
+        assert_eq!(midi.tracks[1].name, "Accompaniment");
         assert!(midi.total_notes > 0, "transcription should contain notes");
     }
 }

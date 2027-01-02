@@ -125,7 +125,8 @@ impl AppView {
             AiTranscriptionState::Selected { .. }
             | AiTranscriptionState::Working { .. }
             | AiTranscriptionState::Failed { .. } => 1,
-            AiTranscriptionState::Ready { .. } => 2,
+            AiTranscriptionState::Adjusting { .. } => 2,
+            AiTranscriptionState::Ready { .. } => 3,
         };
         let step_label = move |index: usize, label: &'static str| {
             div()
@@ -154,6 +155,9 @@ impl AppView {
                 col(AMBER_DARK),
                 col(AMBER),
             ),
+            AiTranscriptionState::Adjusting { .. } => {
+                pill("可调整草稿", col(BLUE_DARK), col(BLUE))
+            }
             AiTranscriptionState::Ready { .. } => {
                 pill("MIDI 已生成", col(GREEN_DARK), col(GREEN))
             }
@@ -189,7 +193,7 @@ impl AppView {
                         .text_color(col(MUTED))
                         .text_align(TextAlign::Center)
                         .child(
-                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。AI 会在本机识别其中的音符，并生成可直接播放的 MIDI 文件。",
+                            "选择 MP3、WAV、OGG、FLAC 或 M4A 音频。AI 会在本机识别音符，并拆分为主旋律与伴奏两个音轨。",
                         ),
                 )
                 .child(
@@ -250,7 +254,7 @@ impl AppView {
                         .text_size(px(11.))
                         .text_color(col(MUTED))
                         .text_align(TextAlign::Center)
-                        .child("确认后点击「开始转换」，AI 会在本机识别音符并生成 MIDI。"),
+                        .child("确认后点击「开始转换」，AI 会在本机识别音符，并拆分为主旋律与伴奏两个 MIDI 音轨。"),
                 )
                 .child(
                     div()
@@ -346,6 +350,9 @@ impl AppView {
                                 "正在后台识别旋律，完成后可选择要放入的播放列表…"
                             }),
                     )
+            }
+            AiTranscriptionState::Adjusting { .. } => {
+                self.render_ai_adjustment_panel(cx)
             }
             AiTranscriptionState::Ready {
                 source_name,
@@ -461,9 +468,19 @@ impl AppView {
                     .child(
                         div()
                             .text_size(px(10.5))
+                            .text_color(col(MUTED))
+                            .child(if cfg!(target_family = "wasm") {
+                                "MIDI 暂存在页面内存中，刷新后清空。"
+                            } else {
+                                "MIDI 已保存到 midishow 文件夹。"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
                             .text_color(col(FAINT))
                             .text_align(TextAlign::Center)
-                            .child("Spotify Basic Pitch 本地识别，音频不会上传。生成结果是实验性转录，可能包含识别误差。"),
+                            .child("已拆分为 Melody（主旋律）与 Accompaniment（伴奏）两个音轨。Spotify Basic Pitch 本地识别，音频不会上传；结果是实验性转录，可能包含识别误差。"),
                     )
                     .child(
                         Button::new("ai-upload-another")
@@ -591,12 +608,12 @@ impl AppView {
                             .selected_index(active_step)
                             .text_center(true)
                             .w_full()
-                            .max_w(px(760.))
+                            .max_w(px(900.))
                             .items([
                                 StepperItem::new().child(step_label(0, "上传文件")),
                                 StepperItem::new().child(step_label(1, "开始转换")),
-                                StepperItem::new()
-                                    .child(step_label(2, "选择保存到的列表")),
+                                StepperItem::new().child(step_label(2, "修改与调整")),
+                                StepperItem::new().child(step_label(3, "选择保存到的列表")),
                             ]),
                     ),
             )
@@ -1943,6 +1960,9 @@ impl AppView {
                         "AI 音乐转 MIDI · {stage} · {:.0}%",
                         progress.clamp(0.0, 1.0) * 100.0
                     ),
+                    AiTranscriptionState::Adjusting { .. } => {
+                        "AI 音乐转 MIDI · 修改与调整 · 调整速度或拍号后进入下一步".to_string()
+                    }
                     AiTranscriptionState::Ready { .. } => {
                         "AI 音乐转 MIDI · MIDI 已生成，请选择要保存到的列表".to_string()
                     }

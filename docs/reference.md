@@ -42,16 +42,19 @@
 
 ## AI 音乐转 MIDI（Windows / Web）
 
-顶部「AI相关内容」使用 GPUI Kit **Stepper** 展示三步，Windows 版与 Web 版共用同一套流程与界面：
+顶部「AI相关内容」使用 GPUI Kit **Stepper** 展示四步，Windows 版与 Web 版共用同一套流程与界面：
 
 1. **上传文件**：点击「上传文件」选择音频。上传完成后只记录所选文件，不自动开始转换。
 2. **开始转换**：选中文件后进入第二步，显示文件名以及「开始转换」「重新上传」按钮；点击「开始转换」后模型识别音符并实时显示进度。失败时保留文件，可「重新开始转换」或「重新选择文件」。
-3. **选择保存到的列表**：生成 MIDI 后进入第三步，点击「选择播放列表」弹出与下载相同的列表菜单：当前列表会立即载入，其它列表只加入。生成曲目存为内存虚拟路径 `AI MIDI/<源文件名> (AI).mid`，不写入磁盘。
+3. **修改与调整**：生成 MIDI 后进入第三步的类似 DAW 的修改界面：左侧是按音轨着色的钢琴卷帘（动态音高行、小节线、播放头），顶部有「播放 / 暂停」「跟随播放头」和时间读数；右侧「乐器」列出 Melody / Accompaniment 音符数，「速度与小节」可在跟随演奏 / 固定速度间切换，并以 −2 / +2 / ×2 调整 BPM，拍号下拉提供 4/4、3/4、2/4、6/8，另有回到开头和恢复默认。点击「下一步：选择保存到的列表」时以调整后的 BPM 与拍号重新编码草稿；Web 更新内存草稿，Windows 直接重写该 midishow 文件。播放为只推进播放头的静音预览，不输出声音。
+4. **选择保存到的列表**：点击「选择播放列表」弹出与下载相同的列表菜单：当前列表会立即载入，其它列表只加入。
+
+识别使用 Basic Pitch 的默认阈值（onset 0.5 / frame 0.3 / min note length 5），并将同时发声的最高声部作为主旋律的轻量 skyline 启发式：输出恰好两个乐器音轨 `Melody`（通道 0）与 `Accompaniment`（通道 1），120 BPM、带音轨名；这不是真正的音源分离，复杂混音中可能出现分配误差。
 
 音频不会上传到服务器，识别结果为实验性转录，可能包含误差；音频最长 10 分钟。
 
-- **Windows 桌面版**：使用 `basic-pitch-rs 0.2.1`（Apache-2.0，非官方移植）的纯 Rust tract 后端，内置 Spotify Basic Pitch 的 ONNX 模型以离线运行，不需要 Python 或联网；`basic-pitch-cli` 的 symphonia / rubato 解码并重采样到 22.05 kHz 单声道。支持 WAV、AIFF、CAF、FLAC、MP3、Ogg Vorbis、MP4/M4A/MOV（AAC/ALAC）与 Matroska/WebM。解码和逐窗口推理在 `go-midi-ai` 后台线程运行，界面按真实窗口进度更新，结束后展示音符数与时长并等待用户选择播放列表。相关代码在 [`src/app/ai_native.rs`](../src/app/ai_native.rs)。
-- **Web 版**：上传时只调用 `aiTranscriptionSelected` 进入第二步，「开始转换」按钮调用 `__goMidiStartAiTranscription` 后才开始在主线程解码，浏览器模块 Worker 运行 Spotify Basic Pitch 并逐帧回报进度，首次分析需联网从 jsDelivr 加载模型；详见 [`web/README.md`](../web/README.md)。
+- **Windows 桌面版**：使用 `basic-pitch-rs 0.2.1`（Apache-2.0，非官方移植）的纯 Rust tract 后端，内置 Spotify Basic Pitch 的 ONNX 模型以离线运行，不需要 Python 或联网；`basic-pitch-cli` 的 symphonia / rubato 解码并重采样到 22.05 kHz 单声道。支持 WAV、AIFF、CAF、FLAC、MP3、Ogg Vorbis、MP4/M4A/MOV（AAC/ALAC）与 Matroska/WebM。解码和逐窗口推理在 `go-midi-ai` 后台线程运行，界面按真实窗口进度更新。生成完成即写入配置文件所在目录（默认即运行目录）的 `midishow/<源文件名> (AI).mid`（重名时追加 ` (2)` 等编号），再等待用户选择播放列表；选中后该路径写入播放列表并可在重启后继续播放。相关代码在 [`src/app/ai_native.rs`](../src/app/ai_native.rs)。
+- **Web 版**：上传时只调用 `aiTranscriptionSelected` 进入第二步，「开始转换」按钮调用 `__goMidiStartAiTranscription` 后才开始在主线程解码，浏览器模块 Worker 运行 Spotify Basic Pitch 并逐帧回报进度，首次分析需联网从 jsDelivr 加载模型；生成的两音轨 MIDI 保存在页面内存的虚拟路径 `AI MIDI/<源文件名> (AI).mid`，刷新后清空。详见 [`web/README.md`](../web/README.md)。
 
 ## 试听模式（内置 MIDI 播放器）
 

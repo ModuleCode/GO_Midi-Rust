@@ -344,3 +344,40 @@
 ![Web Stepper 第二步：点击开始转换](preview-web-ai-selected.png)
 
 ![Web Stepper 第三步：选择保存到的列表](preview-web-ai-menu.png)
+
+### 2027-01-02：AI 生成结果拆分为主旋律 / 伴奏两音轨并保存到 midishow
+
+- **两音轨输出**：Web 与 Windows 两端的 AI 转换器都改为 Format 1、恰好两个音轨的 120 BPM MIDI：`Melody`（主旋律，通道 0，含 tempo 与音轨名元事件）和 `Accompaniment`（伴奏，通道 1，含音轨名元事件）。实现轻量 skyline 启发式：按开始时间排序，同一时间最高的音作为主旋律，正在主旋律持续期间出现的较低音归入伴奏；新主旋律开始时可继续接替。这是主旋律/伴奏的启发式拆分，并非真正的音源分离。
+- **识别阈值**：Web Worker 的 `outputToNotesPoly` 从手写的 `0.25 / 0.25 / 5` 改为 Basic Pitch 默认的 `0.5 / 0.3 / 5`，与 Windows 原生默认一致，减少低置信度鬼音；4 秒测试旋律的 Web 结果从 15 个音符降到 10 个音符。
+- **Web 实现**：`web/ai-transcribe-worker.js` 新增 `splitMelodyAndAccompaniment`、`encodeMidiTrack`；`notesToMidi` 输出 Header 为 Format 1 / 2 tracks 的双音轨文件，包含音轨名、独立通道、program change、tempo 与结束事件。Web 仍保存到页面内存的 `AI MIDI/<源文件名> (AI).mid`，刷新后清空。
+- **Windows 实现与落盘**：`src/app/ai_native.rs` 的 `split_melody_and_accompaniment` 与 `notes_to_two_track_midi` 对应 JS 逻辑，替代 `transcription.to_midi()` 的 conductor+单轨输出；`finish_ai_transcription` 新增 `write_ai_midi_to_disk`，生成完成立即创建配置目录下的 `midishow`（默认即程序运行目录）并把文件写为 `<源文件名> (AI).mid`，已有同名文件时追加 ` (2)` 等编号；播放列表保存的是实际磁盘路径，重启后仍可载入。
+- **界面说明**：Stepper 第一步和第二步提示拆分为主旋律与伴奏两个音轨；第三步在 Windows 显示「MIDI 已保存到 midishow 文件夹」，Web 显示暂存在页面内存。
+- **验证（Web）**：Edge 159 headless WebGL2，1622×1036；单声部 4 秒测试旋律得到 10 个音符 / 2 音轨；另用合成的多声部测试音频（主旋律加和弦），20 个音符，打开音轨选择器可见 `01 · Melody（8 音符）`、`02 · Accompaniment（12 音符）`，直接证明两个音轨均非空。
+- **验证（Windows）**：在隔离运行目录的真实窗口中上传多声部测试音频，生成 `ai-test-polyphonic (AI).mid`（20 音符、时长 00:03），页面提示已保存到 midishow；实际文件位于 `<运行目录>\midishow\ai-test-polyphonic (AI).mid`（253 字节）。解析文件得 Format 1 / 2 tracks / 480 PPQ，`Melody` 8 个 note-on、`Accompaniment` 12 个 note-on、note-off 数量对应。选择默认列表后配置记录该实际路径并显示 2 音轨，重启后仍能从 midishow 文件载入。
+- **测试**：新增 `splits_chord_skyline_into_melody_and_accompaniment`，并扩展 `transcribes_melody_to_valid_midi` 校验两个音轨与名称；全量 `cargo test` **41 passed; 0 failed**。Web 构建 22.55 MB。
+
+![Windows 版第三阶段：MIDI 已保存到 midishow 文件夹](preview-desktop-ai-midishow.png)
+
+![Windows 版载入文件后显示 2 音轨及实际 midishow 路径](preview-desktop-ai-tracks.png)
+
+![Web 版多声部测试结果：Melody 8 音符、Accompaniment 12 音符](preview-web-ai-track-parts.png)
+
+![Web 版载入双音轨 AI MIDI](preview-web-ai-two-tracks.png)
+
+### 2027-01-02：AI 转 MIDI 新增「修改与调整」步骤
+
+- Stepper 改为四步：`上传文件 → 开始转换 → 修改与调整 → 选择保存到的列表`。新增 `AiTranscriptionState::Adjusting`，转换完成后先进入可调整草稿；点击「下一步：选择保存到的列表」后才进入原来的保存列表步骤。
+- 新 `src/app/ai_editor.rs` 实现参考图布局的编辑器：左侧是深色钢琴卷帘（动态音高范围、黑白键行、按小节线划分的时间网格、主旋律红 / 伴奏绿音符，播放头为青色竖线），顶部是「播放 / 暂停」「跟随播放头」与当前秒数，底部是草稿名、音符数、音轨数和「下一步」按钮；右侧是「乐器」与「速度与小节」卡片。播放用于推进播放头的静音预览，不发声。
+- 右侧「乐器」显示 `Melody`、`Accompaniment` 与各自音符数；「速度与小节」显示检测 BPM/拍号，提供跟随演奏 / 固定速度切换、−2 / +2 / ×2 BPM、4/4 / 3/4 / 2/4 / 6/8 拍号下拉、回到开头、恢复默认速度与拍号。`AiEditorState` 在 `poll_ai_editor` 中（33 ms 轮询）推进播放头；点击「下一步」时 `encode_adjusted_midi` 根据选定 BPM 与拍号重写两音轨草稿（更新 tempo、time signature 元事件并保持两个音轨的音符），Windows 写回原 `midishow` 文件，Web 更新内存草稿。
+- **Windows 验证**（隔离运行目录的真实调试窗口，1622×1036 同一量级窗口）：上传多声部测试音频并转换后进入第三步；卷帘显示红色 Melody 8 音符、绿色 Accompaniment 12 音符，右侧两轨计数正确；点击「播放」后播放头由 0 推进到 0.87 s，按钮文字变为「暂停」；点击 +2 与拍号菜单选择 3/4 后显示 122 BPM / 3/4，点击「下一步」进入第四步。此时 `midishow/ai-test-polyphonic (AI).mid` 由 253 字节变为 261 字节，解析得 Format 1 / 2 tracks，tempo 元事件为 122 BPM，拍号为 3/4，音轨仍为 Melody 8 note-on 与 Accompaniment 12 note-on。选择默认列表后，曲目信息栏显示 `BPM: 122 | 3/4`。
+- **Web 验证**（Edge 159 headless WebGL2，1622×1036）：实际上传并转换多声部测试音频后出现第三步钢琴卷帘、右侧乐器计数与速度/拍号面板；点击底部「下一步：选择保存到的列表」后进入第四步，显示 20 音符、2 音轨并可继续选择播放列表。无 JS/WASM 控制台错误。新增 `ai_editor::tests::adjustment_rewrites_tempo_signature_and_note_duration` 验证重编码的 BPM、拍号、时值缩放和两个音轨；全量 `cargo test` **42 passed; 0 failed**。
+
+![Windows 修改与调整步骤：钢琴卷帘、音轨与速度面板](preview-desktop-ai-adjust.png)
+
+![Windows 播放头静音预览推进到 0.87 秒](preview-desktop-ai-adjust-play.png)
+
+![Windows 调整为 122 BPM、3/4 拍](preview-desktop-ai-adjust-tempo.png)
+
+![Web 修改与调整步骤](preview-web-ai-adjust.png)
+
+![Web 点击下一步后进入选择保存到的列表](preview-web-ai-adjust-next.png)

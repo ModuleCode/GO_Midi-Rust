@@ -2,6 +2,7 @@
 
 mod render;
 mod online;
+mod ai_editor;
 #[cfg(not(target_family = "wasm"))]
 mod ai_native;
 
@@ -65,6 +66,13 @@ pub(crate) enum AiTranscriptionState {
         source_name: String,
         stage: String,
         progress: f32,
+    },
+    Adjusting {
+        source_name: String,
+        midi_name: String,
+        midi_path: String,
+        note_count: usize,
+        duration: f64,
     },
     Ready {
         source_name: String,
@@ -388,6 +396,7 @@ pub struct AppView {
     pub(crate) online_downloading_id: Option<String>,
     pub(crate) online_download_rx: Option<Receiver<DownloadOutcome>>,
     pub(crate) ai_transcription: AiTranscriptionState,
+    pub(crate) ai_edit: Option<ai_editor::AiEditorState>,
     pub(crate) ai_native_rx: Option<Receiver<NativeAiEvent>>,
     pub(crate) ai_native_source_path: Option<PathBuf>,
     pub(crate) speed_input: Entity<InputState>,
@@ -922,6 +931,7 @@ impl AppView {
             online_downloading_id: None,
             online_download_rx: None,
             ai_transcription: AiTranscriptionState::Idle,
+            ai_edit: None,
             ai_native_rx: None,
             ai_native_source_path: None,
             speed_input,
@@ -1411,6 +1421,9 @@ impl AppView {
         }
         self.ensure_channel_controls(window, cx);
         let mut redraw = false;
+        if self.poll_ai_editor() {
+            redraw = true;
+        }
         let snapshot = self.engine.snapshot();
         if snapshot != self.snapshot {
             redraw = true;
@@ -1686,6 +1699,7 @@ impl AppView {
         };
         self.ai_native_source_path = Some(path);
         self.ai_native_rx = None;
+        self.ai_edit = None;
         self.ai_transcription = AiTranscriptionState::Selected { source_name };
         cx.notify();
     }
@@ -1778,36 +1792,57 @@ impl AppView {
         match MidiFile::from_bytes(bytes, midi_name.clone()) {
             Ok(midi) => {
                 let midi = Arc::new(midi);
-                let mut midi_path = format!("AI MIDI/{midi_name}");
-                if self.midi_cache.contains_key(&midi_path) {
-                    let stem = Path::new(&midi_name)
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or("AI 歌曲");
-                    let extension = Path::new(&midi_name)
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .unwrap_or("mid");
-                    let mut counter = 2usize;
-                    loop {
-                        let candidate = format!("AI MIDI/{stem} ({counter}).{extension}");
-                        if !self.midi_cache.contains_key(&candidate) {
-                            midi_path = candidate;
-                            break;
+                #[cfg(target_family = "wasm")]
+                let (midi_name, midi_path) = {
+                    let mut midi_path = format!("AI MIDI/{midi_name}");
+                    if self.midi_cache.contains_key(&midi_path) {
+                        let stem = Path::new(&midi_name)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .unwrap_or("AI 歌曲");
+                        let extension = Path::new(&midi_name)
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .unwrap_or("mid");
+                        let mut counter = 2usize;
+                        loop {
+                            let candidate = format!("AI MIDI/{stem} ({counter}).{extension}");
+                            if !self.midi_cache.contains_key(&candidate) {
+                                midi_path = candidate;
+                                break;
+                            }
+                            counter += 1;
                         }
-                        counter += 1;
                     }
-                }
+                    (midi_name, midi_path)
+                };
+                #[cfg(not(target_family = "wasm"))]
+                let (midi_name, midi_path) = match self.write_ai_midi_to_disk(&midi_name, bytes) {
+                    Ok((midi_name, midi_path)) => (midi_name, midi_path),
+                    Err(error) => {
+                        self.ai_transcription = AiTranscriptionState::Failed {
+                            source_name: Some(source_name),
+                            message: error,
+                        };
+                        return;
+                    }
+                };
                 let note_count = midi.total_notes;
                 let duration = midi.length;
+                let bpm = midi.bpm;
+                let time_signature = midi.time_signature;
                 self.midi_cache.insert(midi_path.clone(), midi);
-                self.ai_transcription = AiTranscriptionState::Ready {
+                self.ai_edit = Some(ai_editor::AiEditorState::new(
+                    midi_path.clone(),
+                    bpm,
+                    time_signature,
+                ));
+                self.ai_transcription = AiTranscriptionState::Adjusting {
                     source_name,
                     midi_name,
                     midi_path,
                     note_count,
                     duration,
-                    added_to: None,
                 };
                 self.toast(
                     ToastKind::Success,
@@ -1822,6 +1857,48 @@ impl AppView {
                 };
             }
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn write_ai_midi_to_disk(
+        &self,
+        midi_name: &str,
+        bytes: &[u8],
+    ) -> Result<(String, String), String> {
+        let directory = self
+            .config_store
+            .path
+            .parent()
+            .map(|parent| parent.join("midishow"))
+            .unwrap_or_else(|| PathBuf::from("midishow"));
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("无法创建 midishow 文件夹：{error}"))?;
+        let stem = Path::new(midi_name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("AI 歌曲");
+        let extension = Path::new(midi_name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("mid");
+        let mut candidate = directory.join(midi_name);
+        let mut counter = 2usize;
+        while candidate.exists()
+            || self
+                .midi_cache
+                .contains_key(candidate.to_string_lossy().as_ref())
+        {
+            candidate = directory.join(format!("{stem} ({counter}).{extension}"));
+            counter += 1;
+        }
+        std::fs::write(&candidate, bytes)
+            .map_err(|error| format!("无法写入 midishow：{}（{error}）", candidate.display()))?;
+        let name = candidate
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(midi_name)
+            .to_string();
+        Ok((name, candidate.to_string_lossy().into_owned()))
     }
 
     fn fail_ai_transcription(&mut self, message: String, cx: &mut Context<Self>) {
@@ -1847,6 +1924,7 @@ impl AppView {
         for event in events {
             match event {
                 WebAiEvent::Selected { name } => {
+                    self.ai_edit = None;
                     self.ai_transcription =
                         AiTranscriptionState::Selected { source_name: name };
                 }

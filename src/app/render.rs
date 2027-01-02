@@ -979,6 +979,11 @@ impl AppView {
             )
             .child(
                 decompose_button
+                    .icon(if self.config.decompose {
+                        gpui_kit::assets::IconName::Music
+                    } else {
+                        gpui_kit::assets::IconName::Music2
+                    })
                     .label(if self.config.decompose {
                         "和弦分解"
                     } else {

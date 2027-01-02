@@ -63,7 +63,12 @@ pub fn run() {
         let fonts = vec![
             Cow::Borrowed(include_bytes!("../web/fonts/Inter-Regular.ttf").as_slice()),
             Cow::Borrowed(include_bytes!("../web/fonts/JetBrainsMono-Regular.ttf").as_slice()),
-            Cow::Borrowed(include_bytes!("../web/fonts/NotoSansSC-Regular.source.ttf").as_slice()),
+            // Static Noto Sans SC faces give GPUI's weight matcher real 400/500/600/700
+            // glyphs instead of the old Thin-only face.
+            Cow::Borrowed(include_bytes!("../web/fonts/NotoSansSC-Regular.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../web/fonts/NotoSansSC-Medium.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../web/fonts/NotoSansSC-SemiBold.ttf").as_slice()),
+            Cow::Borrowed(include_bytes!("../web/fonts/NotoSansSC-Bold.ttf").as_slice()),
             Cow::Borrowed(include_bytes!("../web/fonts/IBMPlexSans-Regular.ttf").as_slice()),
         ];
         cx.text_system().add_fonts(fonts).expect("load Web fonts");

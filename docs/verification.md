@@ -34,7 +34,7 @@ test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 ```
 
-构建成功，输出到仓库上级的 `dist/web/`：`go_midi_rust_bg.wasm`（18.39 MB）、`go_midi_rust.js`（0.16 MB）、`index.html`、`main.js`、`README.md` 与 `assets/app-icon-256.png`。`cargo check --lib --target wasm32-unknown-unknown` 也通过（仅 wasm 平台下桌面专属代码的 dead-code 警告）。字体随 WASM 内嵌，应用图标与界面使用的 SVG 由 `gpui_kit_assets::icon_assets!` 编译期内嵌，页面不请求外部 CDN。
+构建成功，输出到仓库上级的 `dist/web/`：`go_midi_rust_bg.wasm`（22.07 MB）、`go_midi_rust.js`（0.16 MB）、`index.html`、`main.js`、`README.md` 与 `assets/app-icon-256.png`。`cargo check --lib --target wasm32-unknown-unknown` 也通过（仅 wasm 平台下桌面专属代码的 dead-code 警告）。字体随 WASM 内嵌，应用图标与界面使用的 SVG 由 `gpui_kit_assets::icon_assets!` 编译期内嵌，页面不请求外部 CDN。
 
 静态服务（在仓库的上一级目录执行）：
 
@@ -48,9 +48,10 @@ python -m http.server 4173 --bind 127.0.0.1 --protocol HTTP/1.1 --directory dist
 
 - 页面进入 `document.readyState === "complete"`，loading 层被移除，`<canvas>` 为 1622×1036，标题为 `GO_MIDI! · Rust Studio`。GPUI 日志显示 WebGPU 探测失败后回退 WebGL（ANGLE / SwiftShader）成功；无 WASM panic 或资源加载失败日志，只有不影响渲染的默认字体族回退警告。
 - 点击底部「打开通道」后按钮文字变为「收起通道」，画布下方展开显示「通道1」通道条；点击「导入文件」后底部状态栏显示「Web 版暂不支持导入本地 MIDI 文件」。另可看到状态「F12 不可用」。截图见 [初始界面](preview-web.png)、[通道展开](preview-web-channels.png)、[不支持本地导入提示](preview-web-unsupported.png)。
-- Python 3.12 自带 `http.server` 的默认 HTTP/1.0 模式在该环境会在约 12 MB 处重置长连接（浏览器报 `ERR_CONNECTION_RESET`，WASM 加载被中断）；加上 `--protocol HTTP/1.1` 后，18.39 MB 的 WASM 可完整下载并运行。README 中的预览命令因此显式指定 HTTP/1.1。
+- Python 3.12 自带 `http.server` 的默认 HTTP/1.0 模式在该环境会在约 12 MB 处重置长连接（浏览器报 `ERR_CONNECTION_RESET`，WASM 加载被中断）；加上 `--protocol HTTP/1.1` 后，22.07 MB 的 WASM 可完整下载并运行。README 中的预览命令因此显式指定 HTTP/1.1。
 - Web 改动后重新运行 Windows 目标的 `cargo test`，结果仍为 **39 passed; 0 failed**。Windows 版 Release 重新构建与记录见下。
 - Web 改动后的 Windows Release 使用 `GO_MIDI_NO_ELEVATE=1`、`GO_MIDI_DISABLE_INPUT=1`、临时 `GO_MIDI_CONFIG_DIR` 启动并载入 `dist/samples/晨光即兴曲.mid`：5 秒后进程存活、`Responding=True`、窗口标题为 `GO_MIDI! · Rust Studio`，关闭主窗口后正常退出。
+- Web 正文字重修正（2027-01-02 15:35）：原来的 `Noto Sans SC Thin`（仅 100 字重）替换为从 Google Fonts 官方 Noto Sans SC 可变字体实例化、并按界面文本子集化的 Regular / Medium / SemiBold / Bold 四个静态字重（OS/2 400 / 500 / 600 / 700，每个 4512 个 Unicode 码位、4849 个字形）。`theme.rs` 的 wasm `font_family` 改为 `Noto Sans SC`，`web.rs` 内嵌四个字重，使 `.font_weight(MEDIUM / SEMIBOLD / BOLD)` 能匹配真实字面。WASM 由 18.39 MB 增至 22.07 MB。Edge 159 headless（SwiftShader WebGL2）在 1622×1036 与 1000×740 视口下重新验证：布局无裁切、无 Noto 字体匹配警告；相对调整前 1622×1036 截图，深色像素（灰度 <120）从 9266 增至 13610；通道展开与「暂不支持导入本地 MIDI 文件」提示仍正常。Windows `cargo test` 仍为 39 项通过。
 
 ## Release 构建
 

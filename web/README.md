@@ -13,7 +13,7 @@ python -m http.server 4173 --bind 127.0.0.1 --protocol HTTP/1.1 --directory dist
 
 然后访问 <http://127.0.0.1:4173/>。页面会铺满浏览器视口并自适应尺寸，例如 1622×1036 的视口会得到同尺寸的 GPUI 画布。
 
-`--protocol HTTP/1.1` 不能省略：在 Windows 上用 Python 3.12 的默认 HTTP/1.0 模式实测时，浏览器的 `go_midi_rust_bg.wasm` 请求在约 12 MB 处会被重置（`ERR_CONNECTION_RESET`）。HTTP/1.1 模式下已确认 18.39 MB 的 WASM 可完整加载。
+`--protocol HTTP/1.1` 不能省略：在 Windows 上用 Python 3.12 的默认 HTTP/1.0 模式实测时，浏览器的 `go_midi_rust_bg.wasm` 请求在约 12 MB 处会被重置（`ERR_CONNECTION_RESET`）。HTTP/1.1 模式下已确认 22.07 MB 的 WASM 可完整加载。
 
 ## 重新构建
 
@@ -25,7 +25,7 @@ cargo install wasm-bindgen-cli --version 0.2.132 --locked
 powershell -ExecutionPolicy Bypass -File scripts/build-web.ps1
 ```
 
-脚本输出到 `../dist/web/`，也可以通过 `-OutDir` 指定目录。`web/fonts/` 中的 Inter、JetBrains Mono、Noto Sans SC 与 IBM Plex Sans 为 OFL 开源字体，随 WASM 内嵌；应用使用的 SVG 图标由 `gpui-kit-assets::icon_assets!` 在编译期内嵌。因此页面只有 HTML、JS、WASM、favicon 与一个只含 favicon 的 `assets/`，没有外部 CDN 或运行时图标请求。
+脚本输出到 `../dist/web/`，也可以通过 `-OutDir` 指定目录。`web/fonts/` 中的 Inter、JetBrains Mono、Noto Sans SC 与 IBM Plex Sans 为 OFL 开源字体，随 WASM 内嵌；Noto Sans SC 使用 Regular / Medium / SemiBold / Bold 四个静态字重（OS/2 字重 400 / 500 / 600 / 700），覆盖界面文本与常用简体字集，让 GPUI 能按各控件的 `SM/MEDIUM/SEMIBOLD/BOLD` 字重请求选择对应字面。应用使用的 SVG 图标由 `gpui-kit-assets::icon_assets!` 在编译期内嵌。因此页面只有 HTML、JS、WASM、favicon 与一个只含 favicon 的 `assets/`，没有外部 CDN 或运行时图标请求。
 
 ## 当前 Web 能力边界
 

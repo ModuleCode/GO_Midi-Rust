@@ -599,6 +599,11 @@ GO_Midi-Rust/（仓库根目录）
 
 ![WebAssembly 版不支持本地导入提示](docs/preview-web-unsupported.png)
 
+### 2027-01-02：Web 版正文字重调粗
+
+- 把 Web 版原来只有 100 字重的 `Noto Sans SC Thin` 换成 Noto Sans SC 的 Regular / Medium / SemiBold / Bold 四个静态字重（400 / 500 / 600 / 700），并由 `src/web.rs` 随 WASM 内嵌。`src/theme.rs` 的 Web 字体族改为 `Noto Sans SC`，GPUI 的字体权重匹配现在会为普通正文、控件标签和弹层标题分别选择真实字面，而不是让所有文字都回退到 Thin。字形覆盖界面文本与常用简体字集；最终 WASM 为 22.07 MB。
+- 重新在 Edge 159 headless WebGL2 下验证 1622×1036 与 1000×740 两个视口：布局完整、无 Noto 字体加载/匹配警告，通道展开与「暂不支持导入本地 MIDI 文件」提示正常。相同分辨率下 1622×1036 截图的深色像素由 9266 增至 13610（约 +47%），正文明显更清晰。`docs/preview-web*.png` 与 `web/README.md` 已同步更新；Windows `cargo test` 仍为 39 项通过。
+
 ## 测试与验证
 
 ```text

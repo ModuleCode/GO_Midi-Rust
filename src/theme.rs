@@ -51,7 +51,7 @@ pub fn apply_theme(cx: &mut App) {
         }
         #[cfg(target_family = "wasm")]
         {
-            theme.font_family = "Noto Sans SC Thin".into();
+            theme.font_family = "Noto Sans SC".into();
             theme.mono_font_family = "JetBrains Mono".into();
         }
         theme.font_size = px(14.);
